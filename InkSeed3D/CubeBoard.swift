@@ -4,9 +4,14 @@ struct Vertex: Hashable {
     let z: Int
 
     func sharesFace(with other: Self, side: Int) -> Bool {
-        (x == other.x && (x == 0 || x == side)) ||
-        (y == other.y && (y == 0 || y == side)) ||
-        (z == other.z && (z == 0 || z == side))
+        faceMask(with: other, side: side) != 0
+    }
+
+    func faceMask(with other: Self, side: Int) -> Int {
+        let xFace = x == other.x && (x == 0 || x == side)
+        let yFace = y == other.y && (y == 0 || y == side)
+        let zFace = z == other.z && (z == 0 || z == side)
+        return (xFace ? 1 : 0) | (yFace ? 2 : 0) | (zFace ? 4 : 0)
     }
 
 }
@@ -31,6 +36,7 @@ struct CubeBoard {
     let side: Int
     let vertices: [Vertex]
     let grid: [(Vertex, Vertex)]
+    let seams: [(Vertex, Vertex)]
     let adjacency: [Vertex: [Vertex]]
     let faces: [[Vertex]]
     let cells: [[Vertex]]
@@ -73,5 +79,6 @@ struct CubeBoard {
             neighbors[b, default: []].append(a)
         }
         adjacency = neighbors
+        seams = grid.filter { $0.0.faceMask(with: $0.1, side: side).nonzeroBitCount == 2 }
     }
 }

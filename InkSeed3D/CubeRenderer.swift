@@ -8,33 +8,56 @@ enum CubeRenderer {
         painting: Painting?,
         showsCube: Bool,
         playerColors: [Color],
-        palette: [Color]
+        palette: [Color],
+        contact: CGPoint?,
+        paintWave: PaintWave?,
+        paintProgress: Double
     ) {
         let cells = camera.board.cells
         let inkScale = min(1, max(0.5, camera.scale / 18))
         if showsCube {
-            for face in camera.board.faces {
-                context.fill(camera.outline(face), with: .color(.cyan.opacity(0.027)))
+            for face in camera.board.faces where camera.isFront(face) {
+                let outline = camera.outline(face)
+                let corners = face.map(camera.project)
+                context.fill(outline, with: .linearGradient(
+                    Gradient(colors: [InkSeedStyle.glass.opacity(0.10), InkSeedStyle.glass.opacity(0.018)]),
+                    startPoint: corners.min(by: { $0.y < $1.y }) ?? .zero,
+                    endPoint: corners.max(by: { $0.y < $1.y }) ?? .zero
+                ))
             }
         }
+        let route = match.route
+        let activeSegments = Array(zip(route, route.dropFirst()))
+        let activeColor = playerColors[match.player]
         for front in [false, true] {
             if let painting {
-                var colorPaths = Array(repeating: Path(), count: palette.count)
+                var colorPaths = Array(repeating: Path(), count: palette.count * 9)
                 for index in cells.indices where camera.isFront(cells[index]) == front {
                     guard let color = painting.colorByRegion[painting.regions[index]] else { continue }
-                    colorPaths[color].addPath(camera.outline(cells[index]))
+                    let path = camera.outline(cells[index])
+                    let step = paintWave?.opacityStep(for: index, progress: paintProgress) ?? 8
+                    if step > 0 { colorPaths[color * 9 + step].addPath(path) }
+                    if step < 8, let previous = paintWave?.previousColor {
+                        colorPaths[previous * 9 + (8 - step)].addPath(path)
+                    }
                 }
                 for (index, path) in colorPaths.enumerated() {
-                    context.fill(path, with: .color(palette[index].opacity(front ? 0.42 : 0.16)))
+                    let opacity = Double(index % 9) / 8 * (front ? 0.52 : 0.16)
+                    if !path.isEmpty { context.fill(path, with: .color(palette[index / 9].opacity(opacity))) }
                 }
             }
-            func stroke(_ pairs: [(Vertex, Vertex)], color: Color, width: Double) {
+            func linePath(_ pairs: [(Vertex, Vertex)]) -> Path {
                 var path = Path()
                 for (a, b) in pairs where camera.visible(a, b) == front {
                     path.move(to: camera.project(a))
                     path.addLine(to: camera.project(b))
                 }
-                context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width * inkScale, lineCap: .round))
+                return path
+            }
+
+            func stroke(_ pairs: [(Vertex, Vertex)], color: Color, width: Double) {
+                context.stroke(linePath(pairs), with: .color(color),
+                               style: StrokeStyle(lineWidth: width * inkScale, lineCap: .round))
             }
 
             func dot(_ v: Vertex, radius baseRadius: Double, color: Color) {
@@ -46,24 +69,104 @@ enum CubeRenderer {
             }
 
             if showsCube {
-                stroke(camera.board.grid, color: .cyan.opacity(front ? 0.40 : 0.14), width: front ? 1 : 0.65)
+                var tiles = Path()
+                for cell in cells where camera.isFront(cell) == front {
+                    tiles.addPath(roundedTile(cell.map(camera.project)))
+                }
+                context.stroke(tiles, with: .color(InkSeedStyle.glass.opacity(front ? 0.20 : 0.065)),
+                               lineWidth: front ? 0.72 : 0.55)
+                let rim = linePath(camera.board.seams)
+                if front {
+                    // The lower lip gives the rim thickness, while the narrow highlight reads as a reflection.
+                    context.stroke(rim.offsetBy(dx: 0, dy: 1), with: .color(InkSeedStyle.background.opacity(0.75)),
+                                   style: StrokeStyle(lineWidth: 3.1, lineCap: .round))
+                    context.stroke(rim, with: .color(InkSeedStyle.glass.opacity(0.21)),
+                                   style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                    context.stroke(rim, with: .linearGradient(
+                        Gradient(stops: [
+                            .init(color: InkSeedStyle.glass.opacity(0.48), location: 0),
+                            .init(color: .white.opacity(0.81), location: 0.36),
+                            .init(color: InkSeedStyle.glass.opacity(0.37), location: 0.68),
+                            .init(color: InkSeedStyle.glass.opacity(0.60), location: 1)
+                        ]),
+                        startPoint: CGPoint(x: camera.size.width * 0.24, y: camera.size.height * 0.22),
+                        endPoint: CGPoint(x: camera.size.width * 0.72, y: camera.size.height * 0.79)
+                    ), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                } else {
+                    context.stroke(rim, with: .color(InkSeedStyle.glass.opacity(0.16)),
+                                   style: StrokeStyle(lineWidth: 0.85, lineCap: .round))
+                }
             }
             for (index, route) in match.moves.enumerated() {
-                stroke(Array(zip(route, route.dropFirst())), color: playerColors[index % 2].opacity(front ? 1 : 0.52),
-                       width: front ? 5 : 3)
+                let pairs = Array(zip(route, route.dropFirst()))
+                let color = playerColors[index % 2]
+                stroke(pairs, color: color.opacity(front ? 0.19 : 0.08), width: 7)
+                stroke(pairs, color: color.opacity(front ? (match.pending ? 0.67 : 0.91) : 0.39), width: 4)
             }
-            stroke(Array(zip(match.route, match.route.dropFirst())), color: playerColors[match.player].opacity(front ? 1 : 0.55), width: 6)
+            stroke(activeSegments, color: activeColor.opacity(front ? 0.24 : 0.12), width: 10)
+            stroke(activeSegments, color: activeColor.opacity(front ? 1 : 0.60), width: 5.5)
+            stroke(activeSegments, color: .white.opacity(front ? 0.48 : 0.14), width: 1.3)
             for (v, degree) in match.nodes {
-                dot(v, radius: 6, color: .white.opacity(front ? (degree < 3 ? 1 : 0.48) : 0.45))
+                let open = Match.hasCapacity(degree)
+                let available = open && !match.pending
+                dot(v, radius: open ? 5.5 : 4.5, color: .white.opacity(front ? (available ? 0.96 : 0.35) : 0.24))
+                if !open { dot(v, radius: 2.8, color: InkSeedStyle.background) }
             }
             if match.pending {
-                for v in match.route.dropFirst().dropLast() {
-                    dot(v, radius: 7, color: playerColors[match.player].opacity(front ? 1 : 0.45))
-                    dot(v, radius: 2.5, color: .black)
+                for v in match.seedChoices {
+                    dot(v, radius: 8, color: activeColor.opacity(front ? 1 : 0.38))
+                    dot(v, radius: 4.6, color: InkSeedStyle.background)
+                    dot(v, radius: 2, color: .white.opacity(front ? 0.95 : 0.35))
                 }
-            } else if let tip = match.route.last {
-                dot(tip, radius: 7, color: playerColors[match.player])
+            } else if let tip = route.last, let origin = route.first {
+                dot(origin, radius: 8, color: activeColor.opacity(front ? 0.40 : 0.12))
+                dot(origin, radius: 4, color: activeColor)
+                for i in route.indices.dropFirst().dropLast() where crossesSeam(route, at: i, side: camera.board.side) {
+                    dot(route[i], radius: 4.2, color: activeColor.opacity(front ? 1 : 0.55))
+                    dot(route[i], radius: 1.8, color: .white.opacity(front ? 0.9 : 0.35))
+                }
+                dot(tip, radius: 9, color: activeColor.opacity(front ? 0.35 : 0.10))
+                dot(tip, radius: 4.5, color: .white.opacity(front ? 1 : 0.48))
             }
         }
+        if let contact, !route.isEmpty, !match.pending {
+            let ring = CGRect(x: contact.x - 8, y: contact.y - 8, width: 16, height: 16)
+            context.stroke(Path(ellipseIn: ring), with: .color(activeColor.opacity(0.63)), lineWidth: 1)
+        }
+    }
+
+    private static func roundedTile(_ corners: [CGPoint]) -> Path {
+        func interpolate(_ a: CGPoint, toward b: CGPoint, by fraction: CGFloat) -> CGPoint {
+            CGPoint(x: a.x + (b.x - a.x) * fraction, y: a.y + (b.y - a.y) * fraction)
+        }
+
+        let center = interpolate(corners[0], toward: corners[2], by: 0.5)
+        let inset = corners.map { interpolate($0, toward: center, by: 0.07) }
+        var path = Path()
+        for i in inset.indices {
+            let corner = inset[i]
+            let entry = interpolate(corner, toward: inset[(i + 3) % 4], by: 0.12)
+            let exit = interpolate(corner, toward: inset[(i + 1) % 4], by: 0.12)
+            if i == 0 { path.move(to: entry) } else { path.addLine(to: entry) }
+            path.addQuadCurve(to: exit, control: corner)
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    static func crossesSeam(_ route: [Vertex], at index: Int, side: Int) -> Bool {
+        let corner = route[index]
+        let incoming = corner.faceMask(with: route[index - 1], side: side)
+        let outgoing = corner.faceMask(with: route[index + 1], side: side)
+        return incoming & outgoing == 0
+    }
+
+    static func renderSeamPulse(_ context: GraphicsContext, camera: Camera,
+                                vertex: Vertex, color: Color, progress: Double) {
+        guard (0..<1).contains(progress), camera.visible(vertex, vertex) else { return }
+        let center = camera.project(vertex)
+        let radius = 4 + 11 * progress
+        let bounds = CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2)
+        context.stroke(Path(ellipseIn: bounds), with: .color(color.opacity(0.55 * (1 - progress))), lineWidth: 1)
     }
 }

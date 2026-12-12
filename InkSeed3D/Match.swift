@@ -5,6 +5,7 @@ struct Match {
 
     static let minimumSeeds = 3
     static let maximumSeeds = 6
+    static let maximumDegree = 3
     private(set) var isSettingUp = true
     private(set) var nodes: [Vertex: Int] = [:]
     private var seedOrder: [Vertex] = []
@@ -18,6 +19,11 @@ struct Match {
 
     var canStart: Bool { isSettingUp && nodes.count >= Self.minimumSeeds }
     var canUndoSeed: Bool { isSettingUp && !seedOrder.isEmpty }
+    var seedChoices: ArraySlice<Vertex> { pending ? route.dropFirst().dropLast() : [] }
+
+    static func hasCapacity(_ degree: Int, for links: Int = 1) -> Bool {
+        degree + links <= maximumDegree
+    }
 
     mutating func addSeed(at vertex: Vertex) {
         guard isSettingUp, nodes.count < Self.maximumSeeds,
@@ -40,7 +46,7 @@ struct Match {
     mutating func extend(to v: Vertex) {
         guard !isSettingUp, winner == nil, !pending else { return }
         guard let last = route.last, let first = route.first else {
-            if let degree = nodes[v], degree < 3 { route = [v] }
+            if let degree = nodes[v], Self.hasCapacity(degree) { route = [v] }
             return
         }
         if route.count >= 2, route[route.count - 2] == v {
@@ -49,7 +55,7 @@ struct Match {
         }
         guard board.adjacency[last, default: []].contains(v), !edges.contains(Edge(last, v)) else { return }
         if let degree = nodes[v] {
-            guard route.count >= 2, degree + (first == v ? 2 : 1) <= 3 else { return }
+            guard route.count >= 2, Self.hasCapacity(degree, for: first == v ? 2 : 1) else { return }
             route.append(v)
             pending = true
         } else if !occupied.contains(v), !route.contains(v) {
@@ -58,8 +64,7 @@ struct Match {
     }
 
     mutating func place(at v: Vertex) {
-        guard pending, let start = route.first, let end = route.last,
-              route.dropFirst().dropLast().contains(v) else { return }
+        guard let start = route.first, let end = route.last, seedChoices.contains(v) else { return }
         nodes[start, default: 0] += 1
         nodes[end, default: 0] += 1
         nodes[v] = 2
@@ -83,10 +88,10 @@ struct Match {
             var exits: [Vertex: Int] = [:]
             while let corner = frontier.popLast() {
                 for neighbor in board.adjacency[corner, default: []] where !edges.contains(Edge(corner, neighbor)) {
-                    if let degree = nodes[neighbor], degree < 3 {
+                    if let degree = nodes[neighbor], Self.hasCapacity(degree) {
                         exits[neighbor, default: 0] += 1
                         // A loop needs two distinct entry edges and two free connections at its node.
-                        if exits.count >= 2 || (degree <= 1 && exits[neighbor, default: 0] >= 2) {
+                        if exits.count >= 2 || (Self.hasCapacity(degree, for: 2) && exits[neighbor, default: 0] >= 2) {
                             return true
                         }
                     } else if remaining.remove(neighbor) != nil {
