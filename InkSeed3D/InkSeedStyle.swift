@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum InkSeedStyle {
-    static let background = Color(red: 0.027, green: 0.051, blue: 0.078)
+    static let background = Color(red: 0.026, green: 0.036, blue: 0.053)
     static let surface = Color(red: 0.063, green: 0.097, blue: 0.133)
     static let paintSurface = Color(red: 0.128, green: 0.101, blue: 0.095)
     static let mint = Color(red: 0.34, green: 0.89, blue: 0.80)
@@ -12,22 +12,35 @@ enum InkSeedStyle {
         let painting: Bool
 
         var body: some View {
-            RoundedRectangle(cornerRadius: 28)
-                .fill(
-                    RadialGradient(
-                        colors: [
-                            painting ? Color(red: 0.20, green: 0.124, blue: 0.112) : Color(red: 0.072, green: 0.137, blue: 0.159),
-                            InkSeedStyle.background
-                        ],
-                        center: .center,
-                        startRadius: 12,
-                        endRadius: 440
-                    )
-                )
+            let shape = RoundedRectangle(cornerRadius: 18)
+            shape
+                .fill(LinearGradient(
+                    colors: painting
+                        ? [Color(red: 0.20, green: 0.145, blue: 0.12), Color(red: 0.10, green: 0.076, blue: 0.072)]
+                        : [Color(red: 0.123, green: 0.162, blue: 0.214), Color(red: 0.054, green: 0.070, blue: 0.105)],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ))
                 .overlay {
-                    RoundedRectangle(cornerRadius: 28)
-                        .strokeBorder(.white.opacity(0.075))
+                    shape.fill(EllipticalGradient(
+                        colors: [
+                            (painting ? Color(red: 0.60, green: 0.34, blue: 0.23) : Color(red: 0.39, green: 0.59, blue: 0.65)).opacity(0.26),
+                            .clear
+                        ],
+                        center: UnitPoint(x: 0.43, y: 0.57),
+                        startRadiusFraction: 0.06,
+                        endRadiusFraction: 0.76
+                    ))
                 }
+                .overlay {
+                    shape.strokeBorder(LinearGradient(
+                        colors: [.white.opacity(0.14), .white.opacity(0.025)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing
+                    ))
+                }
+                .background(
+                    shape.fill(.black.opacity(0.32)).shadow(color: .black.opacity(0.38), radius: 12, y: 8)
+                )
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -55,8 +68,8 @@ enum InkSeedStyle {
             configuration.label
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(accent != nil && isEnabled ? Color.black : Color.white.opacity(isEnabled ? 1 : 0.44))
-                .padding(.horizontal, 15)
-                .frame(minHeight: 44)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 44, minHeight: 44)
                 .background(
                     isEnabled ? (accent ?? .white.opacity(0.09)) : .white.opacity(0.05),
                     in: RoundedRectangle(cornerRadius: 13)

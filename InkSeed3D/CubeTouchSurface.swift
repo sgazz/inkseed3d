@@ -4,11 +4,12 @@ import UIKit
 struct CubeTouchSurface: UIViewRepresentable {
     var begin: (CGPoint) -> Void
     var move: (CGPoint) -> Void
-    var end: (CGPoint) -> Void
+    var end: (CGPoint, TimeInterval) -> Void
     var cancel: () -> Void
     var orbit: (CGPoint, CGPoint) -> Void
     var pan: (CGPoint, CGPoint) -> Void
     var transform: (CGFloat, CGPoint, CGPoint) -> Void
+    var finish: () -> Void
 
     func makeUIView(context: Context) -> TouchView {
         let view = TouchView()
@@ -19,6 +20,10 @@ struct CubeTouchSurface: UIViewRepresentable {
 
     func updateUIView(_ view: TouchView, context: Context) {
         view.handlers = self
+    }
+
+    static func dismantleUIView(_ view: TouchView, coordinator: ()) {
+        view.handlers = nil
     }
 
     final class TouchView: UIView {
@@ -64,7 +69,7 @@ struct CubeTouchSurface: UIViewRepresentable {
 
         override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
             if let singleTouch, touches.contains(singleTouch) {
-                handlers?.end(singleTouch.location(in: self))
+                handlers?.end(singleTouch.location(in: self), singleTouch.timestamp)
                 self.singleTouch = nil
             }
             removeTouches(touches)
@@ -80,6 +85,7 @@ struct CubeTouchSurface: UIViewRepresentable {
             if touchesOnBoard.isEmpty {
                 engagedMultiTouch = false
                 engagedThreeFingerPan = false
+                handlers?.finish()
             }
             resetNavigation()
         }

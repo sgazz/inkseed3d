@@ -1,3 +1,8 @@
+struct PlayedMove {
+    let route: [Vertex]
+    let seed: Vertex
+}
+
 struct Match {
     let board: CubeBoard
 
@@ -11,7 +16,7 @@ struct Match {
     private var seedOrder: [Vertex] = []
     var occupied: Set<Vertex> = []
     var edges: Set<Edge> = []
-    var moves: [[Vertex]] = []
+    private(set) var moves: [PlayedMove] = []
     var route: [Vertex] = []
     var player: Int { moves.count % 2 }
     private(set) var winner: Int?
@@ -19,6 +24,7 @@ struct Match {
 
     var canStart: Bool { isSettingUp && nodes.count >= Self.minimumSeeds }
     var canUndoSeed: Bool { isSettingUp && !seedOrder.isEmpty }
+    var canUndoMove: Bool { !moves.isEmpty }
     var seedChoices: ArraySlice<Vertex> { pending ? route.dropFirst().dropLast() : [] }
 
     static func hasCapacity(_ degree: Int, for links: Int = 1) -> Bool {
@@ -68,11 +74,23 @@ struct Match {
         nodes[start, default: 0] += 1
         nodes[end, default: 0] += 1
         nodes[v] = 2
-        occupied.formUnion(route)
+        occupied.formUnion(seedChoices)
         for (a, b) in zip(route, route.dropFirst()) { edges.insert(Edge(a, b)) }
-        moves.append(route)
+        moves.append(PlayedMove(route: route, seed: v))
         cancel()
         checkWinner()
+    }
+
+    mutating func undoMove() {
+        guard let move = moves.popLast(),
+              let start = move.route.first, let end = move.route.last else { return }
+        cancel()
+        nodes.removeValue(forKey: move.seed)
+        nodes[start, default: 0] -= 1
+        nodes[end, default: 0] -= 1
+        occupied.subtract(move.route.dropFirst().dropLast())
+        for (a, b) in zip(move.route, move.route.dropFirst()) { edges.remove(Edge(a, b)) }
+        winner = nil
     }
 
     private mutating func checkWinner() {
@@ -80,27 +98,70 @@ struct Match {
     }
 
     func hasLegalMove() -> Bool {
-        var remaining = Set(board.vertices.filter { nodes[$0] == nil && !occupied.contains($0) })
-        // Every legal route has a nonempty interior in one connected component of free corners.
-        while let root = remaining.first {
-            remaining.remove(root)
-            var frontier = [root]
-            var exits: [Vertex: Int] = [:]
-            while let corner = frontier.popLast() {
-                for neighbor in board.adjacency[corner, default: []] where !edges.contains(Edge(corner, neighbor)) {
-                    if let degree = nodes[neighbor], Self.hasCapacity(degree) {
-                        exits[neighbor, default: 0] += 1
-                        // A loop needs two distinct entry edges and two free connections at its node.
-                        if exits.count >= 2 || (Self.hasCapacity(degree, for: 2) && exits[neighbor, default: 0] >= 2) {
-                            return true
-                        }
-                    } else if remaining.remove(neighbor) != nil {
-                        frontier.append(neighbor)
+        legalRoute(preferConnection: false) != nil
+    }
+
+    func legalRoute(preferConnection: Bool = true) -> [Vertex]? {
+        struct Origin: Equatable {
+            let node: Vertex
+            let entry: Vertex
+        }
+
+        func isFree(_ corner: Vertex) -> Bool {
+            nodes[corner] == nil && !occupied.contains(corner)
+        }
+
+        // Search from every available exit at once. Two distinct search trees
+        // meeting give a route whose interior never revisits a corner.
+        var origins: [Vertex: Origin] = [:]
+        var parents: [Vertex: Vertex] = [:]
+        var frontier: [Vertex] = []
+        for node in board.vertices {
+            guard let degree = nodes[node], Self.hasCapacity(degree) else { continue }
+            for entry in board.adjacency[node, default: []]
+                where isFree(entry) && !edges.contains(Edge(node, entry)) {
+                if let other = origins[entry] {
+                    return [other.node, entry, node]
+                }
+                origins[entry] = Origin(node: node, entry: entry)
+                frontier.append(entry)
+            }
+        }
+
+        func trace(from start: Vertex, to node: Vertex) -> [Vertex] {
+            var path = [start]
+            while let last = path.last, let parent = parents[last] { path.append(parent) }
+            path.append(node)
+            return path
+        }
+
+        var loop: [Vertex]?
+        var head = 0
+        while head < frontier.count {
+            let corner = frontier[head]
+            head += 1
+            guard let origin = origins[corner] else { continue }
+            for neighbor in board.adjacency[corner, default: []]
+                where isFree(neighbor) && !edges.contains(Edge(corner, neighbor)) {
+                if let other = origins[neighbor] {
+                    guard origin != other else { continue }
+                    if origin.node != other.node {
+                        return Array(trace(from: corner, to: origin.node).reversed()) +
+                            trace(from: neighbor, to: other.node)
                     }
+                    if loop == nil, let degree = nodes[origin.node], Self.hasCapacity(degree, for: 2) {
+                        loop = Array(trace(from: corner, to: origin.node).reversed()) +
+                            trace(from: neighbor, to: other.node)
+                        if !preferConnection { return loop }
+                    }
+                } else {
+                    origins[neighbor] = origin
+                    parents[neighbor] = corner
+                    frontier.append(neighbor)
                 }
             }
         }
-        return false
+        return loop
     }
 
     mutating func cancel() {

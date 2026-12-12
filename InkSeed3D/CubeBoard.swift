@@ -22,13 +22,17 @@ struct Edge: Hashable {
     init(_ a: Vertex, _ b: Vertex) { ends = [a, b] }
 }
 
+private func faceVertex(axis: Int, fixed: Int, u: Int, v: Int) -> Vertex {
+    switch axis {
+    case 0: Vertex(x: fixed, y: u, z: v)
+    case 1: Vertex(x: u, y: fixed, z: v)
+    default: Vertex(x: u, y: v, z: fixed)
+    }
+}
+
 private func quad(axis: Int, fixed: Int, a: Int, b: Int, span: Int) -> [Vertex] {
     [(a, b), (a + span, b), (a + span, b + span), (a, b + span)].map { u, v in
-        switch axis {
-        case 0: Vertex(x: fixed, y: u, z: v)
-        case 1: Vertex(x: u, y: fixed, z: v)
-        default: Vertex(x: u, y: v, z: fixed)
-        }
+        faceVertex(axis: axis, fixed: fixed, u: u, v: v)
     }
 }
 
@@ -37,6 +41,7 @@ struct CubeBoard {
     let vertices: [Vertex]
     let grid: [(Vertex, Vertex)]
     let seams: [(Vertex, Vertex)]
+    let faceGridLines: [[(Vertex, Vertex)]]
     let adjacency: [Vertex: [Vertex]]
     let faces: [[Vertex]]
     let cells: [[Vertex]]
@@ -79,6 +84,23 @@ struct CubeBoard {
             neighbors[b, default: []].append(a)
         }
         adjacency = neighbors
-        seams = grid.filter { $0.0.faceMask(with: $0.1, side: side).nonzeroBitCount == 2 }
+        var seen = Set<Edge>()
+        seams = faces.flatMap { corners in
+            corners.indices.compactMap { index in
+                let a = corners[index]
+                let b = corners[(index + 1) % corners.count]
+                return seen.insert(Edge(a, b)).inserted ? (a, b) : nil
+            }
+        }
+        faceGridLines = (0..<3).flatMap { axis in
+            [0, side].map { fixed in
+                (1..<side).flatMap { index in
+                    [(faceVertex(axis: axis, fixed: fixed, u: index, v: 0),
+                      faceVertex(axis: axis, fixed: fixed, u: index, v: side)),
+                     (faceVertex(axis: axis, fixed: fixed, u: 0, v: index),
+                      faceVertex(axis: axis, fixed: fixed, u: side, v: index))]
+                }
+            }
+        }
     }
 }

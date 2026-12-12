@@ -2,19 +2,35 @@ import SwiftUI
 import simd
 
 struct Camera {
-    let yaw: Double
-    let pitch: Double
     let size: CGSize
     let board: CubeBoard
-    var viewport = CubeViewport()
+    var viewport: CubeViewport
+    private let right: SIMD3<Double>
+    private let up: SIMD3<Double>
+    private let forward: SIMD3<Double>
+    private let eye: SIMD3<Double>
+
+    init(yaw: Double, pitch: Double, size: CGSize, board: CubeBoard, viewport: CubeViewport = CubeViewport()) {
+        self.size = size
+        self.board = board
+        self.viewport = viewport
+        let sy = sin(yaw), cy = cos(yaw)
+        let sp = sin(pitch), cp = cos(pitch)
+        right = SIMD3(cy, 0, -sy)
+        up = SIMD3(-sp * sy, cp, -sp * cy)
+        forward = SIMD3(sy * cp, sp, cy * cp)
+        eye = forward * (Double(board.side) * 5.5)
+    }
 
     private var side: Int { board.side }
     private var cameraDistance: Double { Double(side) * 5.5 }
-    var scale: Double { min(size.width, size.height) * 0.58 / Double(side) * viewport.zoom }
-    var facing: SIMD3<Double> { [sin(yaw) * cos(pitch), sin(pitch), cos(yaw) * cos(pitch)] }
+    var scale: Double {
+        // Keep a little room for rotation and the cast shadow, even at oblique angles.
+        let fittedSide = min((size.width - 16) / 1.59, (size.height - 26) / 1.82)
+        return max(0, fittedSide) / Double(side) * viewport.zoom
+    }
 
     func visible(_ a: Vertex, _ b: Vertex) -> Bool {
-        let eye = facing * cameraDistance
         let halfSide = Double(side) / 2
         return (a.x == b.x && (a.x == side && eye.x > halfSide || a.x == 0 && eye.x < -halfSide)) ||
             (a.y == b.y && (a.y == side && eye.y > halfSide || a.y == 0 && eye.y < -halfSide)) ||
@@ -23,12 +39,10 @@ struct Camera {
 
     func project(_ v: Vertex) -> CGPoint {
         let midpoint = Double(side) / 2
-        let x = Double(v.x) - midpoint
-        let y = Double(v.y) - midpoint
-        let z = Double(v.z) - midpoint
-        let horizontal = cos(yaw) * x - sin(yaw) * z
-        let vertical = cos(pitch) * y - sin(pitch) * (sin(yaw) * x + cos(yaw) * z)
-        let depth = simd_dot(facing, SIMD3(x, y, z))
+        let point = SIMD3(Double(v.x) - midpoint, Double(v.y) - midpoint, Double(v.z) - midpoint)
+        let horizontal = simd_dot(right, point)
+        let vertical = simd_dot(up, point)
+        let depth = simd_dot(forward, point)
         let perspectiveScale = scale * cameraDistance / (cameraDistance - depth)
         return CGPoint(x: size.width / 2 + viewport.offset.width + horizontal * perspectiveScale,
                        y: size.height / 2 + viewport.offset.height - vertical * perspectiveScale)
