@@ -9,7 +9,22 @@ InkSeed 3D je potezna igra za dva igrača na istom iPhone-u ili iPad-u. Igrate n
 3. Tapni na jedno od osvetljenih slobodnih temena duž nove linije da dodaš tačku. Nova tačka deli liniju na dve veze. Svaka tačka može imati najviše tri veze, a petlja troši dve veze na početnoj tački.
 4. Ako sledeći igrač nema legalan potez, drugi igrač pobeđuje. U režimu **Paint the Match** možeš da obojiš zatvorena polja koja se prostiru preko jedne ili više strana.
 
-Za okretanje cele kocke započni povlačenje izvan njene siluete. Prekidač **Cube** uključuje ili skriva mrežu i stranice.
+## Gestovi za kocku
+
+- **Crtanje.** Jednim prstom povuci od čvora ili od osvetljenog vrha započete linije.
+- **Rotacija.** Povuci jednim prstom od tačke izvan siluete kocke. Ako kocka ispuni ekran, povuci dva prsta zajedno.
+- **Zumiranje.** Raširi ili skupi dva prsta da zumiraš deo mreže do 4×.
+- **Pomeranje kadra.** Kad je kocka zumirana, povuci tri prsta zajedno da pomeriš kadar uz isti zum i ugao.
+- **Prikaz cele kocke.** Dvaput tapni izvan siluete ili na naslov **InkSeed 3D**. Trenutni ugao se zadržava.
+
+Ikonica kocke u zaglavlju prikazuje ili skriva mrežu i stranice.
+
+## Prikaz na iPhone-u i iPad-u
+
+<p>
+  <img src="docs/screenshots/iphone.png" alt="InkSeed 3D na iPhone-u: staklena kocka i panel za postavljanje tačaka" width="260">
+  <img src="docs/screenshots/ipad.png" alt="InkSeed 3D na iPad-u: staklena kocka i panel za postavljanje tačaka" width="380">
+</p>
 
 ## Pokretanje u Xcode-u
 
