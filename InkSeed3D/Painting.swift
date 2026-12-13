@@ -7,7 +7,7 @@ struct Painting {
     var canUndo: Bool { !undoHistory.isEmpty }
     var canPaint: Bool { regionCount > 1 }
 
-    init(walls: Set<Edge>, board: CubeBoard) {
+    init(walls: Set<Edge>, board: GameBoard) {
         var regions = Array(repeating: -1, count: board.cells.count)
         var count = 0
         for start in board.cells.indices where regions[start] == -1 {
@@ -52,7 +52,7 @@ struct PaintWave {
     private let furthest: Int
     let previousColor: Int?
 
-    init(from origin: Int, previousColor: Int?, walls: Set<Edge>, board: CubeBoard) {
+    init(from origin: Int, previousColor: Int?, walls: Set<Edge>, board: GameBoard) {
         self.previousColor = previousColor
         var distances = [origin: 0]
         var queue = [origin]

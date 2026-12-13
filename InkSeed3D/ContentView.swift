@@ -1,7 +1,19 @@
 import SwiftUI
+#if DEBUG
+import QuartzCore
+#endif
 
 struct ContentView: View {
+    private struct ComputerTurn: Equatable {
+        let round: UUID
+        let moveCount: Int
+    }
+
     @State private var match = Match()
+    @State private var mode: MatchMode = .twoPlayers
+    @State private var round = UUID()
+    @State private var computerPaused = false
+    @State private var computerPreview: ComputerPreview?
     @State private var yaw = 0.63
     @State private var pitch = 0.38
     @State private var rotating = false
@@ -9,8 +21,15 @@ struct ContentView: View {
     @State private var touchStart: CGPoint?
     @State private var outsideTap: (point: CGPoint, time: TimeInterval)?
     @State private var hasRotated = false
-    @State private var touchSnapshot: (match: Match, yaw: Double, pitch: Double)?
+    @State private var touchSnapshot: (match: Match?, yaw: Double, pitch: Double)?
     @State private var viewport = CubeViewport()
+    @State private var navigating = false
+    @State private var suggestedRoute: [Vertex]?
+    @State private var showsHelp = false
+    @AppStorage("inkseedTheme") private var theme: InkSeedTheme = .dark
+    #if DEBUG
+    @State private var performance = CubePerformanceLog()
+    #endif
     @State private var painting: Painting?
     @State private var paintColor = 0
     @State private var showsCube = true
@@ -21,7 +40,7 @@ struct ContentView: View {
     private let fillDuration = 0.48
     private let seamPulseDuration = 0.24
 
-    private let colors: [Color] = [InkSeedStyle.mint, InkSeedStyle.amber]
+    private var appearance: InkSeedAppearance { theme.appearance }
     private let palette: [(name: String, color: Color)] = [
         ("Sea Glass", Color(red: 0.52, green: 0.81, blue: 0.70)),
         ("Honey", Color(red: 0.98, green: 0.73, blue: 0.40)),
@@ -31,17 +50,20 @@ struct ContentView: View {
     ]
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 5) {
             header
-            boardView
+                .padding(.horizontal, 4)
+            boardView.frame(maxWidth: .infinity, maxHeight: .infinity)
             actionPanel
         }
-        .frame(maxWidth: 900)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .frame(maxWidth: .infinity)
-        .background(InkSeedStyle.background.ignoresSafeArea())
-        .preferredColorScheme(.dark)
+        .padding(.horizontal, 5)
+        .padding(.bottom, 2)
+        .background(appearance.background.ignoresSafeArea())
+        .preferredColorScheme(theme.colorScheme)
+        .task(id: computerTurn) { [turn = computerTurn] in
+            if let turn { await playComputerTurn(turn) }
+        }
+        .onDisappear(perform: finishNavigation)
         .sensoryFeedback(.selection, trigger: seamSignal)
         .task(id: fillAnimation?.start) {
             guard fillAnimation != nil else { return }
@@ -59,25 +81,67 @@ struct ContentView: View {
         }
     }
 
-    private var accent: Color { colors[match.winner ?? match.player] }
+    private var accent: Color { appearance.playerColors[match.winner ?? match.player] }
+    private var isComputerTurn: Bool {
+        !match.isSettingUp && match.winner == nil && mode.isComputer(match.player)
+    }
+
+    private var computerTurn: ComputerTurn? {
+        guard isComputerTurn, !computerPaused else { return nil }
+        return ComputerTurn(round: round, moveCount: match.moves.count)
+    }
+
+    private func playComputerTurn(_ turn: ComputerTurn) async {
+        do {
+            try await Task.sleep(for: .milliseconds(230))
+            guard computerTurn == turn, let move = ComputerPlayer.chooseMove(in: match) else { return }
+            if !reduceMotion {
+                computerPreview = ComputerPreview(move: move, visibleCount: 1)
+                let batch = max(1, (move.route.count - 1 + 23) / 24)
+                for shown in stride(from: 1 + batch, to: move.route.count + batch, by: batch) {
+                    try await Task.sleep(for: .milliseconds(26))
+                    guard computerTurn == turn else { return }
+                    computerPreview?.visibleCount = min(move.route.count, shown)
+                }
+                computerPreview?.showsSeed = true
+                try await Task.sleep(for: .milliseconds(160))
+            }
+            try Task.checkCancellation()
+            guard computerTurn == turn else { return }
+            computerPreview = nil
+            match.play(move)
+        } catch is CancellationError {
+            // Reset, Pause and Undo clear the preview before changing the turn.
+        } catch {
+            computerPreview = nil
+        }
+    }
 
     private var header: some View {
         HStack(spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("InkSeed").font(.system(size: 30, weight: .semibold, design: .serif))
+                Text("InkSeed").font(.system(.title3, design: .serif).weight(.semibold))
                 Text("3D").font(.system(.caption, design: .monospaced).weight(.semibold))
-                    .foregroundStyle(InkSeedStyle.mint)
+                    .foregroundStyle(appearance.playerColors[0])
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             .onTapGesture(count: 2, perform: fitCube)
-            .accessibilityAction(named: Text("Fit cube to screen"), fitCube)
+            .accessibilityAction(named: Text("Fit board to screen"), fitCube)
             Spacer(minLength: 4)
             if match.isSettingUp && match.nodes.isEmpty {
                 Menu {
+                    Picker("Board shape", selection: Binding(
+                        get: { match.board.shape },
+                        set: { selectBoard(shape: $0, side: match.board.side) }
+                    )) {
+                        ForEach(BoardShape.allCases, id: \.self) { shape in
+                            Label(shape.title, systemImage: shape.symbol).tag(shape)
+                        }
+                    }
                     Picker("Grid size", selection: Binding(
                         get: { match.board.side },
-                        set: { match = Match(side: $0) }
+                        set: { selectBoard(shape: match.board.shape, side: $0) }
                     )) {
                         ForEach(3...20, id: \.self) { size in
                             Text("\(size) × \(size)").tag(size)
@@ -90,35 +154,67 @@ struct ContentView: View {
                     }
                     .padding(.horizontal, 10)
                     .frame(minHeight: 44)
-                    .background(InkSeedStyle.surface, in: Capsule())
+                    .background(appearance.surface, in: Capsule())
                 }
                 .foregroundStyle(.primary)
-                .accessibilityLabel("Grid size")
-                .accessibilityValue("\(match.board.side) by \(match.board.side)")
+                .accessibilityLabel("Board shape and grid size")
+                .accessibilityValue("\(match.board.shape.title), \(match.board.side) subdivisions per edge")
             } else {
                 dimensionLabel.foregroundStyle(.secondary)
-                    .accessibilityLabel("Grid size")
-                    .accessibilityValue("\(match.board.side) by \(match.board.side)")
+                    .accessibilityLabel("Board")
+                    .accessibilityValue("\(match.board.shape.title), \(match.board.side) subdivisions per edge")
             }
             Button { showsCube.toggle() } label: {
-                InkSeedStyle.ToolIcon(symbol: showsCube ? "cube" : "cube.transparent",
-                                     selected: showsCube)
+                InkSeedStyle.ToolIcon(symbol: showsCube ? "square.grid.3x3" : "square.dashed",
+                                     selected: showsCube, theme: theme)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Cube grid")
+            .accessibilityLabel("Board grid")
             .accessibilityValue(showsCube ? "Shown" : "Hidden")
             if !match.nodes.isEmpty {
-                Button(action: reset) { InkSeedStyle.ToolIcon(symbol: "arrow.counterclockwise") }
+                Button(action: reset) { InkSeedStyle.ToolIcon(symbol: "arrow.counterclockwise", theme: theme) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Reset match")
+            }
+            Menu {
+                Picker("Theme", selection: $theme) {
+                    ForEach(InkSeedTheme.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                Button("Controls", systemImage: "questionmark.circle") { showsHelp = true }
+            } label: {
+                InkSeedStyle.ToolIcon(symbol: "ellipsis", theme: theme)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Theme and controls")
+            .popover(isPresented: $showsHelp) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(status).font(.headline)
+                    Text(hint).font(.subheadline)
+                    Divider()
+                    Text("Drag outside the shape or with two fingers to turn it. Pinch to zoom. Drag with three fingers to move the view. Double-tap outside the shape or on the title to fit it.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+                .frame(idealWidth: 290, maxWidth: 320, alignment: .leading)
+                .presentationCompactAdaptation(.popover)
             }
         }
     }
 
     private var dimensionLabel: some View {
-        Text("\(match.board.side) × \(match.board.side)")
+        Label("\(match.board.side) × \(match.board.side)", systemImage: match.board.shape.symbol)
             .font(.system(.footnote, design: .monospaced).weight(.medium))
             .fixedSize()
+    }
+
+    private func selectBoard(shape: BoardShape, side: Int) {
+        guard match.isSettingUp, match.nodes.isEmpty,
+              shape != match.board.shape || side != match.board.side else { return }
+        fitCube()
+        match = Match(side: side, shape: shape)
     }
 
     private var boardView: some View {
@@ -126,12 +222,23 @@ struct ContentView: View {
             let camera = Camera(yaw: yaw, pitch: pitch, size: proxy.size, board: match.board, viewport: viewport)
             TimelineView(.animation(paused: fillAnimation == nil && seamPulse == nil)) { timeline in
                 Canvas { context, _ in
+                    #if DEBUG
+                    let start = navigating ? CACurrentMediaTime() : nil
+                    let setupStart = match.isSettingUp ? ProcessInfo.processInfo.systemUptime : nil
+                    defer {
+                        if let start { performance.recordCanvas(seconds: CACurrentMediaTime() - start) }
+                        if let setupStart {
+                            performance.recordSetupCanvas(count: match.nodes.count, side: match.board.side, began: setupStart)
+                        }
+                    }
+                    #endif
                     let progress = fillAnimation.map { timeline.date.timeIntervalSince($0.start) / fillDuration } ?? 1
                     CubeRenderer.render(
                         context, camera: camera, match: match, painting: painting,
-                        showsCube: showsCube, playerColors: colors, palette: palette.map(\.color),
+                        showsCube: showsCube, theme: theme, palette: palette.map(\.color),
                         contact: rotating ? nil : previous,
-                        paintWave: fillAnimation?.wave, paintProgress: progress
+                        paintWave: fillAnimation?.wave, paintProgress: progress, navigating: navigating,
+                        suggestedRoute: visibleHint, computerPreview: computerPreview
                     )
                     if let seamPulse {
                         let progress = timeline.date.timeIntervalSince(seamPulse.start) / seamPulseDuration
@@ -144,30 +251,34 @@ struct ContentView: View {
                 CubeTouchSurface(
                     begin: { beginTouch(at: $0, camera: camera) },
                     move: { moveTouch(to: $0, camera: camera) },
-                    end: { endTouch(at: $0, camera: camera) },
+                    end: { endTouch(at: $0, released: $1, camera: camera) },
                     cancel: cancelTouch,
                     orbit: rotateCube,
                     pan: { start, end in
+                        guard viewport.zoom > 1 else { return }
+                        recordNavigation()
                         viewport.pan(from: start, to: end, in: proxy.size)
                     },
                     transform: { factor, anchor, target in
+                        recordNavigation()
                         viewport.magnify(by: factor, from: anchor, to: target, in: proxy.size)
-                    }
+                    },
+                    finish: finishNavigation
                 )
                 .accessibilityHidden(true)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 28))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
         }
-        .background { InkSeedStyle.BoardBackdrop(painting: painting != nil) }
+        .background { InkSeedStyle.BoardBackdrop(painting: painting != nil, theme: theme) }
     }
 
     private func beginTouch(at point: CGPoint, camera: Camera) {
-        touchSnapshot = (match, yaw, pitch)
+        touchSnapshot = (isComputerTurn ? nil : match, yaw, pitch)
         touchStart = point
         previous = point
         rotating = !camera.contains(point)
         if !rotating { outsideTap = nil }
-        if !rotating && !match.isSettingUp && !match.pending && match.winner == nil {
+        if !rotating && !isComputerTurn && !match.isSettingUp && !match.pending && match.winner == nil {
             draw(from: point, to: point, camera: camera)
         }
     }
@@ -181,18 +292,38 @@ struct ContentView: View {
                 outsideTap = nil
             }
             rotateCube(from: previous, to: point)
-        } else if !match.isSettingUp && !match.pending && match.winner == nil {
+        } else if touchSnapshot?.match != nil && !isComputerTurn && !match.isSettingUp && !match.pending && match.winner == nil {
             draw(from: previous, to: point, camera: camera)
         }
         self.previous = point
     }
 
     private func rotateCube(from a: CGPoint, to b: CGPoint) {
+        guard a != b else { return }
+        recordNavigation()
         yaw -= Double(b.x - a.x) * 0.009
         pitch += Double(b.y - a.y) * 0.009
     }
 
-    private func endTouch(at point: CGPoint, camera: Camera) {
+    private func recordNavigation() {
+        if !navigating { navigating = true }
+        #if DEBUG
+        performance.recordNavigation(side: match.board.side)
+        #endif
+    }
+
+    private func finishNavigation() {
+        if navigating { navigating = false }
+        #if DEBUG
+        performance.stop()
+        #endif
+    }
+
+    private func endTouch(at point: CGPoint, released: TimeInterval, camera: Camera) {
+        #if DEBUG
+        let received = ProcessInfo.processInfo.systemUptime
+        let oldCount = match.nodes.count
+        #endif
         defer { clearTouch() }
         guard !hasRotated, let touchStart,
               hypot(point.x - touchStart.x, point.y - touchStart.y) < 8 else { return }
@@ -208,15 +339,22 @@ struct ContentView: View {
             } else {
                 outsideTap = (point, now)
             }
-        } else {
+        } else if touchSnapshot?.match != nil && !isComputerTurn {
             handleTap(point, camera: camera)
+            #if DEBUG
+            if match.isSettingUp, match.nodes.count > oldCount {
+                performance.recordSetupTap(count: match.nodes.count, released: released, received: received)
+            }
+            #endif
         }
     }
 
     private func cancelTouch() {
         outsideTap = nil
         if let touchSnapshot {
-            match = touchSnapshot.match
+            if let snapshot = touchSnapshot.match, snapshot.moves.count == match.moves.count {
+                match = snapshot
+            }
             yaw = touchSnapshot.yaw
             pitch = touchSnapshot.pitch
             seamPulse = nil
@@ -238,98 +376,173 @@ struct ContentView: View {
     }
 
     private var actionPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 9) {
-                Image(systemName: phaseSymbol)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(accent)
-                    .frame(width: 31, height: 31)
-                    .background(accent.opacity(0.12), in: Circle())
-                    .accessibilityHidden(true)
-                Text(status).font(.headline).accessibilityAddTraits(.isHeader)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                phaseLabel.fixedSize()
                 Spacer(minLength: 4)
-                if match.isSettingUp {
-                    Text("\(Match.maximumSeeds - match.nodes.count) left")
-                        .font(.system(.footnote, design: .monospaced).weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
+                paletteButtons.fixedSize()
+                HStack(spacing: 4) { actionButtons }.fixedSize()
             }
-            Text(hint).font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(3, reservesSpace: true)
-            if let painting, painting.canPaint {
-                HStack(spacing: 10) {
-                    ForEach(palette.indices, id: \.self) { index in
-                        Button { paintColor = index } label: {
-                            Circle().fill(palette[index].color)
-                                .frame(width: 26, height: 26)
-                                .overlay(Circle().strokeBorder(.white, lineWidth: paintColor == index ? 2 : 0))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(palette[index].name)
-                        .accessibilityAddTraits(paintColor == index ? .isSelected : [])
+            VStack(spacing: 2) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 6) {
+                        phaseLabel.fixedSize()
+                        Spacer(minLength: 4)
+                        HStack(spacing: 4) { actionButtons }.fixedSize()
                     }
+                    VStack(alignment: .leading, spacing: 2) {
+                        phaseLabel
+                        HStack(spacing: 4) { actionButtons }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                paletteButtons
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .frame(maxWidth: 760)
+        .background(painting == nil ? appearance.surface : appearance.paintSurface,
+                    in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private var phaseLabel: some View {
+        HStack(spacing: 6) {
+            Image(systemName: phaseSymbol)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(accent)
+                .accessibilityHidden(true)
+            Text(match.isSettingUp ? "Setup · \(mode.maximumSeeds - match.nodes.count) left" : status)
+                .font(.subheadline.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+        }
+        .padding(.leading, 4)
+        .frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var paletteButtons: some View {
+        if let painting, painting.canPaint {
+            HStack(spacing: 0) {
+                ForEach(palette.indices, id: \.self) { index in
+                    Button { paintColor = index } label: {
+                        Circle().fill(palette[index].color)
+                            .frame(width: 22, height: 22)
+                            .overlay(Circle().strokeBorder(appearance.neutralInk, lineWidth: paintColor == index ? 2 : 0))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(palette[index].name)
+                    .accessibilityAddTraits(paintColor == index ? .isSelected : [])
                 }
             }
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) { actionButtons }
-                VStack(alignment: .leading, spacing: 8) { actionButtons }
-            }
-            .frame(minHeight: 44, alignment: .leading)
-        }
-        .padding(14)
-        .frame(maxWidth: 560, alignment: .leading)
-        .background(painting == nil ? InkSeedStyle.surface : InkSeedStyle.paintSurface,
-                    in: RoundedRectangle(cornerRadius: 24))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24).strokeBorder(.white.opacity(0.08))
-                .allowsHitTesting(false)
         }
     }
 
     @ViewBuilder private var actionButtons: some View {
         if match.isSettingUp {
+            Menu {
+                Picker("Game mode", selection: $mode) {
+                    ForEach(MatchMode.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+            } label: {
+                Label(mode.title, systemImage: "chevron.up.chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 44)
+            }
+            .foregroundStyle(.primary)
+            .accessibilityLabel("Game mode")
+            .accessibilityValue(mode.title)
+            .disabled(match.nodes.count > MatchMode.twoPlayers.maximumSeeds)
             Button("Undo", systemImage: "arrow.uturn.backward") { match.undoSeed() }
-                .buttonStyle(InkSeedStyle.ActionButton())
+                .labelStyle(.iconOnly)
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
                 .disabled(!match.canUndoSeed)
-            Button("Start Match", systemImage: "arrow.right") { match.start() }
-                .buttonStyle(InkSeedStyle.ActionButton(accent: accent))
-                .disabled(!match.canStart)
+            Button("Start", systemImage: "arrow.right") {
+                computerPaused = false
+                match.start(in: mode)
+            }
+                .accessibilityLabel("Start Match")
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme, accent: accent))
+                .disabled(!match.canStart(in: mode))
+        } else if match.winner == nil && mode == .aiVsAI {
+            if computerPaused { undoMoveButton }
+            Button(computerPaused ? "Resume" : "Pause", systemImage: computerPaused ? "play.fill" : "pause.fill") {
+                computerPreview = nil
+                computerPaused.toggle()
+            }
+            .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
         } else if match.winner == nil {
-            if !match.route.isEmpty {
-                        Button("Cancel Line", systemImage: "xmark") {
-                            seamPulse = nil
-                            match.cancel()
-                        }
-                    .buttonStyle(InkSeedStyle.ActionButton())
+            undoMoveButton
+            if !isComputerTurn && !match.route.isEmpty {
+                Button("Cancel Line", systemImage: "xmark") {
+                    seamPulse = nil
+                    match.cancel()
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
+            } else if !isComputerTurn {
+                Button(suggestedRoute == nil ? "Hint" : "Hide Hint", systemImage: "lightbulb") {
+                    suggestedRoute = suggestedRoute == nil ? match.legalRoute() : nil
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme, accent: suggestedRoute == nil ? nil : accent))
             }
         } else if painting == nil {
-            Button("Paint the Match", systemImage: "paintpalette") {
+            undoMoveButton
+            Button("Paint", systemImage: "paintpalette") {
                 painting = Painting(walls: match.edges, board: match.board)
             }
-            .buttonStyle(InkSeedStyle.ActionButton(accent: accent))
+            .accessibilityLabel("Paint the Match")
+            .buttonStyle(InkSeedStyle.ActionButton(theme: theme, accent: accent))
         } else if let painting, painting.canPaint {
             Button("Undo", systemImage: "arrow.uturn.backward") {
                 fillAnimation = nil
                 self.painting?.undoFill()
             }
-                .buttonStyle(InkSeedStyle.ActionButton())
+            .labelStyle(.iconOnly)
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
                 .disabled(!painting.canUndo)
             Button("Clear Colors", systemImage: "eraser") {
                 fillAnimation = nil
                 self.painting?.clearColors()
             }
-                .buttonStyle(InkSeedStyle.ActionButton())
+            .labelStyle(.iconOnly)
+                .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
                 .disabled(painting.colorByRegion.isEmpty)
         }
     }
 
+    private var undoMoveButton: some View {
+        Button("Undo", systemImage: "arrow.uturn.backward") {
+            clearTouch()
+            computerPreview = nil
+            if mode == .aiVsAI { computerPaused = true }
+            seamPulse = nil
+            suggestedRoute = nil
+            match.undoTurn(in: mode)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
+        .disabled(!match.canUndoMove)
+        .accessibilityLabel("Undo last move")
+    }
+
     private func reset() {
+        round = UUID()
+        computerPreview = nil
+        computerPaused = false
+        suggestedRoute = nil
+        #if DEBUG
+        performance.clearSetupTap()
+        #endif
+        finishNavigation()
         clearTouch()
         fitCube()
-        match = Match(side: match.board.side)
+        match = Match(side: match.board.side, shape: match.board.shape)
         painting = nil
         fillAnimation = nil
         seamPulse = nil
@@ -342,40 +555,68 @@ struct ContentView: View {
         if painting != nil { return "paintpalette" }
         if match.winner != nil { return "trophy" }
         if match.isSettingUp || match.pending { return "plus.circle" }
+        if isComputerTurn { return computerPaused ? "pause" : "cpu" }
         return "pencil.tip"
     }
 
     private var status: String {
         if painting != nil { return "Paint the Match" }
-        if let winner = match.winner { return "Player \(winner + 1) wins" }
+        if let winner = match.winner { return "\(mode.name(for: winner)) wins" }
         if match.isSettingUp { return "Place starting nodes" }
-        return match.pending ? "Player \(match.player + 1) · Place New Seed" : "Player \(match.player + 1) · Draw Path"
+        if isComputerTurn {
+            if computerPaused { return "AI vs AI · Paused" }
+            return "\(mode.name(for: match.player)) · Playing"
+        }
+        let name = mode.name(for: match.player)
+        return match.pending ? "\(name) · Place New Seed" : "\(name) · Draw Path"
     }
 
     private var hint: String {
+        let shape = match.board.shape.objectName
         if let painting {
             return painting.canPaint
-                ? "Pick a color and tap a region. Drag outside the cube to turn it."
+                ? "Pick a color and tap a region. Drag outside the \(shape) to turn it."
                 : "This match didn’t enclose any regions to paint."
         }
         if match.winner != nil {
-            return "Player \(match.player + 1) has no legal move. Drag outside to inspect the cube."
+            return "\(mode.name(for: match.player)) has no legal move. Drag outside to inspect the \(shape)."
         }
         if match.isSettingUp {
-            return "Tap corners to place 3–6 nodes. Player 1 draws first. Drag outside to turn."
+            let setup = "Tap corners to place \(Match.minimumSeeds)–\(mode.maximumSeeds) nodes. \(mode.name(for: 0)) draws first."
+            if match.nodes.count > MatchMode.twoPlayers.maximumSeeds {
+                return setup + " Undo down to six nodes to change modes."
+            }
+            return setup
+        }
+        if isComputerTurn {
+            return computerPaused ? "Resume to watch the next move." : "Turn the \(shape) to follow the computer’s move."
         }
         if match.pending { return "Tap a highlighted corner to add your new node." }
+        if let suggestedRoute, match.route.isEmpty {
+            return suggestedRoute.first == suggestedRoute.last
+                ? "Try a loop from the highlighted node. Turn the \(shape) to follow the dashed path."
+                : "Connect the highlighted nodes along the dashed path. Turn the \(shape) if needed."
+        }
         if viewport.zoom > 1 && match.route.isEmpty {
             return "Drag from a node to draw. Use two fingers to turn and three to move the view."
         }
-        if match.route.isEmpty { return "Drag from a white node to draw. Drag outside the cube to turn it." }
+        if match.route.isEmpty { return "Drag from an available node to draw. Drag outside the \(shape) to turn it." }
         return "Follow adjacent corners. Lift to pause, then resume from the bright tip."
+    }
+
+    private var visibleHint: [Vertex]? {
+        guard let suggestedRoute, !match.pending else { return nil }
+        guard let start = match.route.first else { return suggestedRoute }
+        return start == suggestedRoute.first || start == suggestedRoute.last ? suggestedRoute : nil
     }
 
     private func handleTap(_ point: CGPoint, camera: Camera) {
         if let painting {
+            let board = match.board
             guard painting.canPaint,
-                  let index = match.board.cells.firstIndex(where: { camera.isFront($0) && camera.outline($0).contains(point) })
+                  let index = board.cells.indices.first(where: {
+                      camera.isFront(face: board.cellFaceIndices[$0]) && camera.outline(board.cells[$0]).contains(point)
+                  })
             else { return }
             let previousColor = painting.colorByRegion[painting.regions[index]]
             guard previousColor != paintColor else { return }
@@ -387,12 +628,13 @@ struct ContentView: View {
         } else if match.isSettingUp {
             let visible = match.board.vertices.filter { camera.visible($0, $0) }
             if let vertex = nearest(point, among: visible, camera: camera, radius: 16) {
-                match.addSeed(at: vertex)
+                match.addSeed(at: vertex, in: mode)
             }
         } else if match.pending {
             let choices = match.seedChoices.filter { camera.visible($0, $0) }
             if let vertex = nearest(point, among: choices, camera: camera, radius: 16) {
                 match.place(at: vertex)
+                suggestedRoute = nil
             }
         }
     }
@@ -421,7 +663,7 @@ struct ContentView: View {
                     let count = match.route.count
                     match.extend(to: v)
                     if count >= 2, match.route.count == count + 1,
-                       CubeRenderer.crossesSeam(match.route, at: count - 1, side: match.board.side) {
+                       CubeRenderer.crossesSeam(match.route, at: count - 1, board: match.board) {
                         seamSignal += 1
                         if !reduceMotion { seamPulse = (last, Date()) }
                     }
