@@ -144,7 +144,7 @@ struct ContentView: View {
                         set: { selectBoard(shape: match.board.shape, side: $0) }
                     )) {
                         ForEach(3...20, id: \.self) { size in
-                            Text("\(size) × \(size)").tag(size)
+                            Text(gridTitle(for: size)).tag(size)
                         }
                     }
                 } label: {
@@ -158,11 +158,11 @@ struct ContentView: View {
                 }
                 .foregroundStyle(.primary)
                 .accessibilityLabel("Board shape and grid size")
-                .accessibilityValue("\(match.board.shape.title), \(match.board.side) subdivisions per edge")
+                .accessibilityValue("\(match.board.shape.title), \(gridTitle(for: match.board.side))")
             } else {
                 dimensionLabel.foregroundStyle(.secondary)
                     .accessibilityLabel("Board")
-                    .accessibilityValue("\(match.board.shape.title), \(match.board.side) subdivisions per edge")
+                    .accessibilityValue("\(match.board.shape.title), \(gridTitle(for: match.board.side))")
             }
             Button { showsCube.toggle() } label: {
                 InkSeedStyle.ToolIcon(symbol: showsCube ? "square.grid.3x3" : "square.dashed",
@@ -205,9 +205,17 @@ struct ContentView: View {
     }
 
     private var dimensionLabel: some View {
-        Label("\(match.board.side) × \(match.board.side)", systemImage: match.board.shape.symbol)
+        Label(gridTitle(for: match.board.side), systemImage: match.board.shape.symbol)
             .font(.system(.footnote, design: .monospaced).weight(.medium))
             .fixedSize()
+    }
+
+    private func gridTitle(for size: Int) -> String {
+        switch match.board.shape {
+        case .cuboid: "\(size * 2) × \(size) × \(size)"
+        case .torus: "\(TorusBoard.longitudes(size)) × \(TorusBoard.meridians(size))"
+        default: "\(size) × \(size)"
+        }
     }
 
     private func selectBoard(shape: BoardShape, side: Int) {
@@ -215,6 +223,10 @@ struct ContentView: View {
               shape != match.board.shape || side != match.board.side else { return }
         fitCube()
         match = Match(side: side, shape: shape)
+        if shape == .torus {
+            yaw = 0.63
+            pitch = 0.98
+        }
     }
 
     private var boardView: some View {
@@ -548,7 +560,7 @@ struct ContentView: View {
         seamPulse = nil
         paintColor = 0
         yaw = 0.63
-        pitch = 0.38
+        pitch = match.board.shape == .torus ? 0.98 : 0.38
     }
 
     private var phaseSymbol: String {
@@ -560,7 +572,7 @@ struct ContentView: View {
     }
 
     private var status: String {
-        if painting != nil { return "Paint the Match" }
+        if let painting { return painting.canPaint ? "Paint the Match" : "No separated regions" }
         if let winner = match.winner { return "\(mode.name(for: winner)) wins" }
         if match.isSettingUp { return "Place starting nodes" }
         if isComputerTurn {
@@ -574,8 +586,9 @@ struct ContentView: View {
     private var hint: String {
         let shape = match.board.shape.objectName
         if let painting {
-            return painting.canPaint
-                ? "Pick a color and tap a region. Drag outside the \(shape) to turn it."
+            if painting.canPaint { return "Pick a color and tap a region. Drag outside the \(shape) to turn it." }
+            return match.board.shape == .torus
+                ? "A loop around the hole can leave the surface connected. Only separated regions can be painted."
                 : "This match didn’t enclose any regions to paint."
         }
         if match.winner != nil {
@@ -612,11 +625,8 @@ struct ContentView: View {
 
     private func handleTap(_ point: CGPoint, camera: Camera) {
         if let painting {
-            let board = match.board
             guard painting.canPaint,
-                  let index = board.cells.indices.first(where: {
-                      camera.isFront(face: board.cellFaceIndices[$0]) && camera.outline(board.cells[$0]).contains(point)
-                  })
+                  let index = camera.frontCell(at: point)
             else { return }
             let previousColor = painting.colorByRegion[painting.regions[index]]
             guard previousColor != paintColor else { return }
@@ -627,19 +637,20 @@ struct ContentView: View {
             }
         } else if match.isSettingUp {
             let visible = match.board.vertices.filter { camera.visible($0, $0) }
-            if let vertex = nearest(point, among: visible, camera: camera, radius: 16) {
+            if let vertex = nearest(point, among: visible, camera: camera, radius: 16, checkOcclusion: true) {
                 match.addSeed(at: vertex, in: mode)
             }
         } else if match.pending {
             let choices = match.seedChoices.filter { camera.visible($0, $0) }
-            if let vertex = nearest(point, among: choices, camera: camera, radius: 16) {
+            if let vertex = nearest(point, among: choices, camera: camera, radius: 16, checkOcclusion: true) {
                 match.place(at: vertex)
                 suggestedRoute = nil
             }
         }
     }
 
-    private func nearest(_ point: CGPoint, among candidates: [Vertex], camera: Camera, radius: Double) -> Vertex? {
+    private func nearest(_ point: CGPoint, among candidates: [Vertex], camera: Camera,
+                         radius: Double, checkOcclusion: Bool = false) -> Vertex? {
         var result: Vertex?
         var best = radius * radius
         for v in candidates {
@@ -647,7 +658,10 @@ struct ContentView: View {
             let dx = projected.x - point.x
             let dy = projected.y - point.y
             let distance = dx * dx + dy * dy
-            if distance < best { best = distance; result = v }
+            if distance < best && (!checkOcclusion || camera.isFrontmost(v)) {
+                best = distance
+                result = v
+            }
         }
         return result
     }
@@ -672,7 +686,7 @@ struct ContentView: View {
                 let starts = match.nodes.compactMap { vertex, degree in
                     Match.hasCapacity(degree) && camera.visible(vertex, vertex) ? vertex : nil
                 }
-                if let v = nearest(point, among: starts, camera: camera, radius: 18) { match.extend(to: v) }
+                if let v = nearest(point, among: starts, camera: camera, radius: 18, checkOcclusion: true) { match.extend(to: v) }
                 else { return }
             }
         }
