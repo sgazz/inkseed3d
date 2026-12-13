@@ -3,14 +3,14 @@ import simd
 
 struct Camera {
     let size: CGSize
-    let board: CubeBoard
+    let board: GameBoard
     var viewport: CubeViewport
     private let right: SIMD3<Double>
     private let up: SIMD3<Double>
     private let forward: SIMD3<Double>
-    private let eye: SIMD3<Double>
+    private let frontMask: Int
 
-    init(yaw: Double, pitch: Double, size: CGSize, board: CubeBoard, viewport: CubeViewport = CubeViewport()) {
+    init(yaw: Double, pitch: Double, size: CGSize, board: GameBoard, viewport: CubeViewport = CubeViewport()) {
         self.size = size
         self.board = board
         self.viewport = viewport
@@ -19,7 +19,11 @@ struct Camera {
         right = SIMD3(cy, 0, -sy)
         up = SIMD3(-sp * sy, cp, -sp * cy)
         forward = SIMD3(sy * cp, sp, cy * cp)
-        eye = forward * (Double(board.side) * 5.5)
+        let eye = forward * (Double(board.side) * 5.5)
+        frontMask = board.faceNormals.indices.reduce(0) { mask, index in
+            simd_dot(board.faceNormals[index], eye) > board.faceOffsets[index]
+                ? mask | (1 << index) : mask
+        }
     }
 
     private var side: Int { board.side }
@@ -31,15 +35,11 @@ struct Camera {
     }
 
     func visible(_ a: Vertex, _ b: Vertex) -> Bool {
-        let halfSide = Double(side) / 2
-        return (a.x == b.x && (a.x == side && eye.x > halfSide || a.x == 0 && eye.x < -halfSide)) ||
-            (a.y == b.y && (a.y == side && eye.y > halfSide || a.y == 0 && eye.y < -halfSide)) ||
-            (a.z == b.z && (a.z == side && eye.z > halfSide || a.z == 0 && eye.z < -halfSide))
+        board.sharedFaces(a, b) & frontMask != 0
     }
 
     func project(_ v: Vertex) -> CGPoint {
-        let midpoint = Double(side) / 2
-        let point = SIMD3(Double(v.x) - midpoint, Double(v.y) - midpoint, Double(v.z) - midpoint)
+        let point = board.shape.position(of: v, side: side)
         let horizontal = simd_dot(right, point)
         let vertical = simd_dot(up, point)
         let depth = simd_dot(forward, point)
@@ -59,8 +59,8 @@ struct Camera {
         return path
     }
 
-    func isFront(_ corners: [Vertex]) -> Bool {
-        visible(corners[0], corners[2])
+    func isFront(face index: Int) -> Bool {
+        frontMask & (1 << index) != 0
     }
 }
 

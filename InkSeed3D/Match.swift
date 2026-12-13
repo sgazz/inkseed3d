@@ -1,15 +1,39 @@
+enum MatchMode: String, CaseIterable {
+    case twoPlayers, playerVsAI, aiVsAI
+
+    var maximumSeeds: Int { self == .aiVsAI ? 12 : 6 }
+
+    var title: String {
+        switch self {
+        case .twoPlayers: "2 Players"
+        case .playerVsAI: "vs AI"
+        case .aiVsAI: "AI vs AI"
+        }
+    }
+
+    func isComputer(_ player: Int) -> Bool {
+        self == .aiVsAI || (self == .playerVsAI && player == 1)
+    }
+
+    func name(for player: Int) -> String {
+        if self == .playerVsAI && player == 1 { return "AI" }
+        return isComputer(player) ? "AI \(player + 1)" : "Player \(player + 1)"
+    }
+}
+
 struct PlayedMove {
     let route: [Vertex]
     let seed: Vertex
 }
 
 struct Match {
-    let board: CubeBoard
+    let board: GameBoard
 
-    init(side: Int = 9) { board = CubeBoard(side: side) }
+    init(side: Int = 9, shape: BoardShape = .cube) {
+        board = GameBoard(side: side, shape: shape)
+    }
 
     static let minimumSeeds = 3
-    static let maximumSeeds = 6
     static let maximumDegree = 3
     private(set) var isSettingUp = true
     private(set) var nodes: [Vertex: Int] = [:]
@@ -22,7 +46,9 @@ struct Match {
     private(set) var winner: Int?
     var pending = false
 
-    var canStart: Bool { isSettingUp && nodes.count >= Self.minimumSeeds }
+    func canStart(in mode: MatchMode = .twoPlayers) -> Bool {
+        isSettingUp && (Self.minimumSeeds...mode.maximumSeeds).contains(nodes.count)
+    }
     var canUndoSeed: Bool { isSettingUp && !seedOrder.isEmpty }
     var canUndoMove: Bool { !moves.isEmpty }
     var seedChoices: ArraySlice<Vertex> { pending ? route.dropFirst().dropLast() : [] }
@@ -31,8 +57,8 @@ struct Match {
         degree + links <= maximumDegree
     }
 
-    mutating func addSeed(at vertex: Vertex) {
-        guard isSettingUp, nodes.count < Self.maximumSeeds,
+    mutating func addSeed(at vertex: Vertex, in mode: MatchMode = .twoPlayers) {
+        guard isSettingUp, nodes.count < mode.maximumSeeds,
               nodes[vertex] == nil, board.adjacency[vertex] != nil else { return }
         nodes[vertex] = 0
         seedOrder.append(vertex)
@@ -43,8 +69,8 @@ struct Match {
         nodes.removeValue(forKey: last)
     }
 
-    mutating func start() {
-        guard canStart else { return }
+    mutating func start(in mode: MatchMode = .twoPlayers) {
+        guard canStart(in: mode) else { return }
         isSettingUp = false
         checkWinner()
     }
@@ -91,6 +117,26 @@ struct Match {
         occupied.subtract(move.route.dropFirst().dropLast())
         for (a, b) in zip(move.route, move.route.dropFirst()) { edges.remove(Edge(a, b)) }
         winner = nil
+    }
+
+    mutating func undoTurn(in mode: MatchMode) {
+        let includesComputerReply = mode == .playerVsAI && moves.count.isMultiple(of: 2)
+        undoMove()
+        if includesComputerReply { undoMove() }
+    }
+
+    @discardableResult
+    mutating func play(_ move: PlayedMove) -> Bool {
+        guard route.isEmpty else { return false }
+        var next = self
+        for (index, vertex) in move.route.enumerated() {
+            next.extend(to: vertex)
+            guard next.route.count == index + 1 else { return false }
+        }
+        guard next.seedChoices.contains(move.seed) else { return false }
+        next.place(at: move.seed)
+        self = next
+        return true
     }
 
     private mutating func checkWinner() {
