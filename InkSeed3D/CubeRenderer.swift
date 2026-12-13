@@ -22,14 +22,24 @@ enum CubeRenderer {
         let inkScale = min(1, max(0.5, camera.scale / 18))
         if showsCube {
             renderShadow(context, camera: camera, opacity: theme == .light ? 0.44 : 0.65)
-            for (index, face) in camera.board.faces.enumerated() where camera.isFront(face: index) {
-                let outline = camera.outline(face)
-                let corners = face.map(camera.project)
-                context.fill(outline, with: .linearGradient(
-                    Gradient(colors: [appearance.glass.opacity(0.10), appearance.glass.opacity(0.018)]),
-                    startPoint: corners.min(by: { $0.y < $1.y }) ?? .zero,
-                    endPoint: corners.max(by: { $0.y < $1.y }) ?? .zero
+            if let bounds = camera.sphereBounds, bounds.width > 0 {
+                let surface = Path(ellipseIn: bounds)
+                context.fill(surface, with: .radialGradient(
+                    Gradient(colors: [appearance.glass.opacity(0.16), appearance.glass.opacity(0.025)]),
+                    center: CGPoint(x: bounds.midX - bounds.width * 0.19, y: bounds.midY - bounds.height * 0.24),
+                    startRadius: 0, endRadius: bounds.width * 0.78
                 ))
+                context.stroke(surface, with: .color(appearance.rimReflection.opacity(0.37)), lineWidth: 1)
+            } else if camera.board.shape != .torus {
+                for (index, face) in camera.board.faces.enumerated() where camera.isFront(face: index) {
+                    let outline = camera.outline(face)
+                    let corners = face.map(camera.project)
+                    context.fill(outline, with: .linearGradient(
+                        Gradient(colors: [appearance.glass.opacity(0.10), appearance.glass.opacity(0.018)]),
+                        startPoint: corners.min(by: { $0.y < $1.y }) ?? .zero,
+                        endPoint: corners.max(by: { $0.y < $1.y }) ?? .zero
+                    ))
+                }
             }
         }
         let route = computerPreview.map { Array($0.move.route.prefix($0.visibleCount)) } ?? match.route
@@ -40,7 +50,7 @@ enum CubeRenderer {
         for front in [false, true] {
             if let painting {
                 var colorPaths = Array(repeating: Path(), count: palette.count * 9)
-                for index in cells.indices where camera.isFront(face: camera.board.cellFaceIndices[index]) == front {
+                for index in cells.indices where camera.isFront(cell: index) == front {
                     guard let color = painting.colorByRegion[painting.regions[index]] else { continue }
                     let path = camera.outline(cells[index])
                     let step = paintWave?.opacityStep(for: index, progress: paintProgress) ?? 8
@@ -162,9 +172,29 @@ enum CubeRenderer {
     }
 
     private static func renderShadow(_ context: GraphicsContext, camera: Camera, opacity: Double) {
-        let corners = camera.board.faces.joined().map(camera.project)
-        guard let minX = corners.map(\.x).min(), let maxX = corners.map(\.x).max(),
-              let floor = corners.map(\.y).max() else { return }
+        let minX: CGFloat
+        let maxX: CGFloat
+        let floor: CGFloat
+        if let bounds = camera.sphereBounds {
+            minX = bounds.minX
+            maxX = bounds.maxX
+            floor = bounds.maxY
+        } else {
+            let silhouette: [Vertex]
+            if camera.board.shape == .torus {
+                let width = TorusBoard.longitudes(camera.board.side)
+                let height = TorusBoard.meridians(camera.board.side)
+                silhouette = stride(from: 0, to: width, by: max(1, width / 12)).flatMap { u in
+                    [0, height / 4, height / 2, height * 3 / 4].map { Vertex(x: u, y: $0, z: 0) }
+                }
+            } else {
+                silhouette = camera.board.faces.flatMap { $0 }
+            }
+            let corners = silhouette.map(camera.project)
+            guard let left = corners.map(\.x).min(), let right = corners.map(\.x).max(),
+                  let bottom = corners.map(\.y).max() else { return }
+            (minX, maxX, floor) = (left, right, bottom)
+        }
         let width = maxX - minX
         guard width > 0 else { return }
 
@@ -188,7 +218,19 @@ enum CubeRenderer {
     static func gridPaths(camera: Camera, navigating: Bool) -> (front: Path, back: Path) {
         var front = Path()
         var back = Path()
-        if navigating {
+        if navigating && camera.board.shape.isCurved {
+            for (a, b) in camera.board.curvedNavigationGrid {
+                let start = camera.project(a)
+                let end = camera.project(b)
+                if camera.visible(a, b) {
+                    front.move(to: start)
+                    front.addLine(to: end)
+                } else {
+                    back.move(to: start)
+                    back.addLine(to: end)
+                }
+            }
+        } else if navigating {
             // Perspective keeps lines straight. A whole row or column needs just one segment.
             for (index, lines) in camera.board.faceGridLines.enumerated() {
                 if camera.isFront(face: index) {
@@ -200,7 +242,7 @@ enum CubeRenderer {
         } else {
             for (index, cell) in camera.board.cells.enumerated() {
                 let corners = cell.map(camera.project)
-                if camera.isFront(face: camera.board.cellFaceIndices[index]) {
+                if camera.isFront(cell: index) {
                     appendRoundedTile(corners, to: &front)
                 } else {
                     appendRoundedTile(corners, to: &back)
@@ -236,6 +278,7 @@ enum CubeRenderer {
     }
 
     static func crossesSeam(_ route: [Vertex], at index: Int, board: GameBoard) -> Bool {
+        guard !board.shape.isCurved else { return false }
         let corner = route[index]
         let incoming = board.sharedFaces(corner, route[index - 1])
         let outgoing = board.sharedFaces(corner, route[index + 1])
