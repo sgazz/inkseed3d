@@ -1,11 +1,34 @@
 import simd
 
 enum BoardShape: String, CaseIterable {
-    case cube, triangularPrism
+    case cube, triangularPrism, octahedron, tetrahedron, hexagonalPrism
 
-    var title: String { self == .cube ? "Cube" : "Triangular Prism" }
-    var objectName: String { self == .cube ? "cube" : "prism" }
-    var symbol: String { self == .cube ? "cube" : "triangle" }
+    var title: String {
+        switch self {
+        case .cube: "Cube"
+        case .triangularPrism: "Triangular Prism"
+        case .octahedron: "Octahedron"
+        case .tetrahedron: "Tetrahedron"
+        case .hexagonalPrism: "Hexagonal Prism"
+        }
+    }
+
+    var objectName: String {
+        switch self {
+        case .triangularPrism, .hexagonalPrism: "prism"
+        default: title.lowercased()
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .cube: "cube"
+        case .triangularPrism: "triangle"
+        case .octahedron: "diamond"
+        case .tetrahedron: "pyramid"
+        case .hexagonalPrism: "hexagon"
+        }
+    }
 
     func position(of vertex: Vertex, side: Int) -> SIMD3<Double> {
         let n = Double(side)
@@ -16,6 +39,19 @@ enum BoardShape: String, CaseIterable {
         case .triangularPrism:
             // x and y are coordinates along 60-degree edges of an equilateral triangle.
             return SIMD3(x + y / 2 - n / 2, z - n / 2, (y - n / 3) * 0.8660254037844386)
+        case .octahedron:
+            // Each edge spans two axes. This gives it the same edge length as the cube.
+            return SIMD3(x, y, z) * 0.7071067811865476
+        case .tetrahedron:
+            // Lattice coordinates interpolate the three edges from one base corner.
+            let height = 0.816496580927726
+            let altitude = 0.8660254037844386
+            return SIMD3(x + (y + z - n) / 2,
+                         (z - n / 4) * height,
+                         (y + (z - n) / 3) * altitude)
+        case .hexagonalPrism:
+            // Axial coordinates keep the cap triangles equilateral.
+            return SIMD3(x + y / 2, z - n / 2, y * 0.8660254037844386) * 0.7071067811865476
         }
     }
 }
@@ -49,6 +85,25 @@ struct BoardFaceMesh {
         }
         return Self(boundary: quad(0, 0, side), cells: cells, gridLines: lines)
     }
+
+    static func triangle(side: Int, vertex: (Int, Int) -> Vertex) -> Self {
+        var cells: [[Vertex]] = []
+        for x in 0..<side {
+            for y in 0..<(side - x) {
+                cells.append([vertex(x, y), vertex(x + 1, y), vertex(x, y + 1)])
+                if x + y + 2 <= side {
+                    cells.append([vertex(x + 1, y), vertex(x + 1, y + 1), vertex(x, y + 1)])
+                }
+            }
+        }
+        let lines = (1..<side).flatMap { i in
+            [(vertex(i, 0), vertex(i, side - i)),
+             (vertex(0, i), vertex(side - i, i)),
+             (vertex(i, 0), vertex(0, i))]
+        }
+        return Self(boundary: [vertex(0, 0), vertex(side, 0), vertex(0, side)],
+                    cells: cells, gridLines: lines)
+    }
 }
 
 struct GameBoard {
@@ -74,6 +129,9 @@ struct GameBoard {
         let mesh = switch shape {
         case .cube: CubeBoard.faces(side: side)
         case .triangularPrism: PrismBoard.faces(side: side)
+        case .octahedron: OctahedronBoard.faces(side: side)
+        case .tetrahedron: TetrahedronBoard.faces(side: side)
+        case .hexagonalPrism: HexagonalPrismBoard.faces(side: side)
         }
         let faces = mesh.map(\.boundary)
         self.faces = faces
