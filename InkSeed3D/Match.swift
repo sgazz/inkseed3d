@@ -1,7 +1,7 @@
 enum MatchMode: String, CaseIterable {
     case twoPlayers, playerVsAI, aiVsAI
 
-    var maximumSeeds: Int { self == .aiVsAI ? 12 : 6 }
+    var maximumSeeds: Int { self == .aiVsAI ? 12 : 7 }
 
     var title: String {
         switch self {
@@ -62,6 +62,16 @@ struct Match {
               nodes[vertex] == nil, board.adjacency[vertex] != nil else { return }
         nodes[vertex] = 0
         seedOrder.append(vertex)
+    }
+
+    mutating func addRandomSeeds(in mode: MatchMode) {
+        guard isSettingUp, mode != .twoPlayers, nodes.count < mode.maximumSeeds else { return }
+        let minimum = max(Self.minimumSeeds, nodes.count + 1)
+        let total = Int.random(in: minimum...mode.maximumSeeds)
+        let free = board.vertices.filter { nodes[$0] == nil }.shuffled()
+        for vertex in free.prefix(total - nodes.count) {
+            addSeed(at: vertex, in: mode)
+        }
     }
 
     mutating func undoSeed() {
@@ -147,7 +157,7 @@ struct Match {
         legalRoute(preferConnection: false) != nil
     }
 
-    func legalRoute(preferConnection: Bool = true) -> [Vertex]? {
+    func legalRoute(preferConnection: Bool = true, excludingEndpoint: Vertex? = nil) -> [Vertex]? {
         struct Origin: Equatable {
             let node: Vertex
             let entry: Vertex
@@ -163,7 +173,7 @@ struct Match {
         var parents: [Vertex: Vertex] = [:]
         var frontier: [Vertex] = []
         for node in board.vertices {
-            guard let degree = nodes[node], Self.hasCapacity(degree) else { continue }
+            guard node != excludingEndpoint, let degree = nodes[node], Self.hasCapacity(degree) else { continue }
             for entry in board.adjacency[node, default: []]
                 where isFree(entry) && !edges.contains(Edge(node, entry)) {
                 if let other = origins[entry] {

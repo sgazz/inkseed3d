@@ -52,6 +52,11 @@ struct Camera {
             let normal = point - SIMD3(point.x * ratio, 0, point.z * ratio)
             return simd_dot(normal, eye - point) > 0
         }
+        if board.shape == .doubleLobe {
+            let pa = board.position(of: a)
+            let point = a == b ? pa : (pa + board.position(of: b)) / 2
+            return simd_dot(board.smoothNormal(at: a) + board.smoothNormal(at: b), eye - point) > 0
+        }
         return board.sharedFaces(a, b) & frontMask != 0
     }
 
@@ -66,7 +71,7 @@ struct Camera {
     }
 
     func contains(_ point: CGPoint) -> Bool {
-        if board.shape == .torus { return frontCell(at: point) != nil }
+        if board.shape.isCurved && board.shape.needsDepthPicking { return frontCell(at: point) != nil }
         if let bounds = sphereBounds {
             return hypot(point.x - bounds.midX, point.y - bounds.midY) <= bounds.width / 2
         }
@@ -95,34 +100,34 @@ struct Camera {
     }
 
     func isFront(cell index: Int) -> Bool {
-        if board.shape.isCurved {
-            let plane = board.curvedCellPlanes[index]
+        if board.shape.isCurved || board.shape.needsDepthPicking {
+            let plane = board.cellPlanes[index]
             return simd_dot(SIMD3(plane.x, plane.y, plane.z), eye) > plane.w
         }
         return isFront(face: board.cellFaceIndices[index])
     }
 
     func frontCell(at point: CGPoint) -> Int? {
-        if board.shape == .torus { return torusHit(at: point)?.index }
+        if board.shape.needsDepthPicking { return depthHit(at: point)?.index }
         return board.cells.indices.first {
             isFront(cell: $0) && outline(board.cells[$0]).contains(point)
         }
     }
 
     func isFrontmost(_ vertex: Vertex) -> Bool {
-        guard board.shape == .torus, let hit = torusHit(at: project(vertex)) else { return true }
+        guard board.shape.needsDepthPicking, let hit = depthHit(at: project(vertex)) else { return true }
         let vertexDepth = cameraDistance - simd_dot(forward, board.position(of: vertex))
         return vertexDepth <= hit.depth + 0.001 * Double(side)
     }
 
-    private func torusHit(at point: CGPoint) -> (index: Int, depth: Double)? {
+    private func depthHit(at point: CGPoint) -> (index: Int, depth: Double)? {
         guard scale > 0 else { return nil }
         let dx = point.x - size.width / 2 - viewport.offset.width
         let dy = size.height / 2 + viewport.offset.height - point.y
         let ray = -forward + right * (dx / (scale * cameraDistance)) + up * (dy / (scale * cameraDistance))
         var hit: (index: Int, depth: Double)?
-        // The torus is non-convex, so several front-facing cells can overlap on screen.
-        for (index, plane) in board.curvedCellPlanes.enumerated() {
+        // Several front-facing cells can overlap on a non-convex board.
+        for (index, plane) in board.cellPlanes.enumerated() {
             let normal = SIMD3(plane.x, plane.y, plane.z)
             let eyeDistance = simd_dot(normal, eye) - plane.w
             guard eyeDistance > 0 else { continue }

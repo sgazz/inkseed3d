@@ -1,9 +1,10 @@
 import simd
 
 enum BoardShape: String, CaseIterable {
-    case cube, triangularPrism, octahedron, tetrahedron, hexagonalPrism, cuboid, sphere, torus
+    case cube, triangularPrism, octahedron, tetrahedron, hexagonalPrism, cuboid, sphere, torus, crystal, lShape, doubleLobe
 
-    var isCurved: Bool { self == .sphere || self == .torus }
+    var isCurved: Bool { self == .sphere || self == .torus || self == .doubleLobe }
+    var needsDepthPicking: Bool { self == .torus || self == .lShape || self == .doubleLobe }
 
     var title: String {
         switch self {
@@ -15,6 +16,9 @@ enum BoardShape: String, CaseIterable {
         case .cuboid: "Cuboid"
         case .sphere: "Sphere"
         case .torus: "Torus"
+        case .crystal: "Crystal"
+        case .lShape: "L-Shape"
+        case .doubleLobe: "Double Lobe"
         }
     }
 
@@ -34,6 +38,52 @@ enum BoardShape: String, CaseIterable {
         case .hexagonalPrism: "hexagon"
         case .sphere: "globe"
         case .torus: "circle.circle"
+        case .crystal: "diamond"
+        case .lShape: "square.split.2x2"
+        case .doubleLobe: "capsule"
+        }
+    }
+
+    func gridLabel(side: Int) -> String {
+        switch self {
+        case .cube: "\(side) × \(side)"
+        case .cuboid: "\(side * 2) × \(side) × \(side)"
+        case .torus: "\(TorusBoard.longitudes(side)) × \(TorusBoard.meridians(side))"
+        case .triangularPrism, .hexagonalPrism, .octahedron, .tetrahedron, .crystal: "\(side) per edge"
+        case .sphere: "Level \(side)"
+        case .lShape: "\(side)-wide arms"
+        case .doubleLobe: "\(DoubleLobeBoard.rings(side)) × \(DoubleLobeBoard.circumference(side))"
+        }
+    }
+
+    var gridSizes: [Int] {
+        switch self {
+        case .cube: [4, 6, 9, 12, 16, 20]
+        case .triangularPrism, .octahedron: [4, 6, 9, 12, 16]
+        case .tetrahedron: [5, 7, 9, 12, 16, 20]
+        case .hexagonalPrism: [3, 5, 7, 9, 11]
+        case .cuboid: [4, 6, 9, 12, 15]
+        case .sphere, .torus: [5, 7, 9, 12, 15]
+        case .crystal: [4, 6, 9, 12, 15]
+        case .lShape: [4, 6, 9, 12]
+        case .doubleLobe: [5, 7, 9, 12, 15]
+        }
+    }
+
+    func nearestGridSize(to requested: Int) -> Int {
+        gridSizes.min { abs($0 - requested) < abs($1 - requested) } ?? 9
+    }
+
+    var gridDetail: String {
+        switch self {
+        case .cube: "Squares per face"
+        case .cuboid: "Length × height × depth"
+        case .torus: "Around the ring × around the tube"
+        case .triangularPrism, .hexagonalPrism: "Divisions per edge · square sides, triangular ends"
+        case .octahedron, .tetrahedron, .crystal: "Divisions per edge · triangular faces"
+        case .sphere: "Triangular mesh resolution"
+        case .lShape: "Squares across each arm"
+        case .doubleLobe: "Along the board × around the neck"
         }
     }
 
@@ -66,6 +116,12 @@ enum BoardShape: String, CaseIterable {
             return simd_normalize(SIMD3(x, y, z)) * sphereRadius(side: side)
         case .torus:
             return TorusBoard.position(of: vertex, side: side)
+        case .crystal:
+            return SIMD3(x, y, z) * 0.072
+        case .lShape:
+            return SIMD3(x - n, y - n / 2, z - n) * 0.61
+        case .doubleLobe:
+            return DoubleLobeBoard.position(of: vertex, side: side)
         }
     }
 
@@ -136,14 +192,15 @@ struct GameBoard {
     let faces: [[Vertex]]
     let faceNormals: [SIMD3<Double>]
     let faceOffsets: [Double]
-    let curvedCellPlanes: [SIMD4<Double>]
+    let cellPlanes: [SIMD4<Double>]
     let cells: [[Vertex]]
     let cellFaceIndices: [Int]
     let cellBorders: [[Edge]]
     let cellsByBorder: [Edge: [Int]]
     let curvedNavigationGrid: [(Vertex, Vertex)]
     private let facesByVertex: [Vertex: Int]
-    private let torusPositions: [Vertex: SIMD3<Double>]
+    private let curvedPositions: [Vertex: SIMD3<Double>]
+    private let smoothNormals: [Vertex: SIMD3<Double>]
 
     init(side: Int, shape: BoardShape = .cube) {
         self.side = side
@@ -156,24 +213,27 @@ struct GameBoard {
         case .tetrahedron: TetrahedronBoard.faces(side: side)
         case .hexagonalPrism: HexagonalPrismBoard.faces(side: side)
         case .torus: TorusBoard.faces(side: side)
+        case .crystal: CrystalBoard.faces(side: side)
+        case .lShape: LBoard.faces(side: side)
+        case .doubleLobe: DoubleLobeBoard.faces(side: side)
         }
         let faces = mesh.map(\.boundary)
         self.faces = faces
         faceGridLines = mesh.map(\.gridLines)
-        let positions = shape == .torus
+        let positions = shape == .torus || shape == .doubleLobe
             ? Dictionary(uniqueKeysWithValues: Set(mesh.flatMap(\.cells).joined()).map {
                 ($0, shape.position(of: $0, side: side))
             })
             : [:]
-        torusPositions = positions
+        curvedPositions = positions
 
         func plane(for corners: [Vertex]) -> SIMD4<Double> {
             let a = positions[corners[0]] ?? shape.position(of: corners[0], side: side)
             let b = positions[corners[1]] ?? shape.position(of: corners[1], side: side)
             let c = positions[corners[2]] ?? shape.position(of: corners[2], side: side)
             let normal = simd_normalize(simd_cross(b - a, c - a))
-            // The torus uses consistent outward winding, including the wall facing the hole.
-            let outward = shape == .torus || simd_dot(normal, a) > 0 ? normal : -normal
+            // Non-convex boards supply outward winding even at inward-facing walls.
+            let outward = shape.needsDepthPicking || simd_dot(normal, a) > 0 ? normal : -normal
             return SIMD4(outward.x, outward.y, outward.z, simd_dot(outward, a))
         }
         let planes = faces.map { plane(for: $0) }
@@ -191,7 +251,16 @@ struct GameBoard {
             }
         }
         self.cells = cells
-        curvedCellPlanes = shape.isCurved ? cells.map { plane(for: $0) } : []
+        let cellPlanes = shape.isCurved || shape.needsDepthPicking ? cells.map { plane(for: $0) } : []
+        self.cellPlanes = cellPlanes
+        var smoothNormals: [Vertex: SIMD3<Double>] = [:]
+        if shape == .doubleLobe {
+            for (cell, plane) in zip(cells, cellPlanes) {
+                let normal = SIMD3(plane.x, plane.y, plane.z)
+                for corner in cell { smoothNormals[corner, default: .zero] += normal }
+            }
+        }
+        self.smoothNormals = smoothNormals.mapValues { simd_normalize($0) }
         cellFaceIndices = cellFaces
         facesByVertex = vertexFaces
         vertices = vertexFaces.keys.sorted { ($0.x, $0.y, $0.z) < ($1.x, $1.y, $1.z) }
@@ -219,7 +288,7 @@ struct GameBoard {
                 (a.y == b.y && a.y.isMultiple(of: step)) ||
                 (a.z == b.z && a.z.isMultiple(of: step))
             }
-        } else if shape == .torus {
+        } else if shape == .torus || shape == .doubleLobe {
             let step = max(1, side / 4)
             curvedNavigationGrid = grid.filter { a, b in
                 (a.x == b.x && a.x.isMultiple(of: step)) ||
@@ -241,7 +310,11 @@ struct GameBoard {
     }
 
     func position(of vertex: Vertex) -> SIMD3<Double> {
-        torusPositions[vertex] ?? shape.position(of: vertex, side: side)
+        curvedPositions[vertex] ?? shape.position(of: vertex, side: side)
+    }
+
+    func smoothNormal(at vertex: Vertex) -> SIMD3<Double> {
+        smoothNormals[vertex, default: .zero]
     }
 
     private static func segments(of corners: [Vertex]) -> [(Vertex, Vertex)] {

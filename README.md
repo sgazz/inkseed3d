@@ -8,8 +8,8 @@ Pre prve tačke, u meniju pored dimenzija izaberi **Cube** ili **Triangular Pris
 
 | Režim | Ko igra | Početne tačke |
 | --- | --- | --- |
-| **2 Players** | Dva igrača na istom uređaju | 3–6 |
-| **vs AI** | Ti igraš prvi, AI odgovara | 3–6 |
+| **2 Players** | Dva igrača na istom uređaju | 3–7 |
+| **vs AI** | Ti igraš prvi, AI odgovara | 3–7 |
 | **AI vs AI** | Dva AI igrača, uz **Pause** i **Resume** | 3–12 |
 
 Oba AI režima rade lokalno, bez interneta, na oba oblika table. U meniju **⋯ → Theme** možeš da izabereš **Dark**, **Neon** ili **Light**. Aplikacija pamti izbor teme.

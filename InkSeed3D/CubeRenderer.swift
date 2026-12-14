@@ -19,9 +19,10 @@ enum CubeRenderer {
         let cells = camera.board.cells
         let appearance = theme.appearance
         let playerColors = appearance.playerColors
+        let cartoon = theme == .cartoon
         let inkScale = min(1, max(0.5, camera.scale / 18))
         if showsCube {
-            renderShadow(context, camera: camera, opacity: theme == .light ? 0.44 : 0.65)
+            renderShadow(context, camera: camera, opacity: theme.colorScheme == .light ? 0.44 : 0.65)
             if let bounds = camera.sphereBounds, bounds.width > 0 {
                 let surface = Path(ellipseIn: bounds)
                 context.fill(surface, with: .radialGradient(
@@ -29,8 +30,9 @@ enum CubeRenderer {
                     center: CGPoint(x: bounds.midX - bounds.width * 0.19, y: bounds.midY - bounds.height * 0.24),
                     startRadius: 0, endRadius: bounds.width * 0.78
                 ))
-                context.stroke(surface, with: .color(appearance.rimReflection.opacity(0.37)), lineWidth: 1)
-            } else if camera.board.shape != .torus {
+                context.stroke(surface, with: .color(appearance.rimReflection.opacity(cartoon ? 0.72 : 0.37)),
+                               lineWidth: cartoon ? 2.8 : 1)
+            } else if !camera.board.shape.isCurved {
                 for (index, face) in camera.board.faces.enumerated() where camera.isFront(face: index) {
                     let outline = camera.outline(face)
                     let corners = face.map(camera.project)
@@ -49,19 +51,20 @@ enum CubeRenderer {
         let grid = showsCube ? gridPaths(camera: camera, navigating: navigating) : nil
         for front in [false, true] {
             if let painting {
-                var colorPaths = Array(repeating: Path(), count: palette.count * 9)
+                var colorPaths: [Int: Path] = [:]
                 for index in cells.indices where camera.isFront(cell: index) == front {
                     guard let color = painting.colorByRegion[painting.regions[index]] else { continue }
                     let path = camera.outline(cells[index])
                     let step = paintWave?.opacityStep(for: index, progress: paintProgress) ?? 8
-                    if step > 0 { colorPaths[color * 9 + step].addPath(path) }
+                    if step > 0 { colorPaths[color * 9 + step, default: Path()].addPath(path) }
                     if step < 8, let previous = paintWave?.previousColor {
-                        colorPaths[previous * 9 + (8 - step)].addPath(path)
+                        colorPaths[previous * 9 + (8 - step), default: Path()].addPath(path)
                     }
                 }
-                for (index, path) in colorPaths.enumerated() {
-                    let opacity = Double(index % 9) / 8 * (front ? 0.52 : 0.16)
-                    if !path.isEmpty { context.fill(path, with: .color(palette[index / 9].opacity(opacity))) }
+                for index in colorPaths.keys.sorted() {
+                    guard let path = colorPaths[index] else { continue }
+                    let opacity = Double(index % 9) / 8 * (front ? 0.72 : 0.24)
+                    context.fill(path, with: .color(palette[index / 9].opacity(opacity)))
                 }
             }
             func linePath(_ pairs: [(Vertex, Vertex)]) -> Path {
@@ -76,7 +79,7 @@ enum CubeRenderer {
             func stroke(_ path: Path, color: Color, width: Double) {
                 guard !path.isEmpty else { return }
                 context.stroke(path, with: .color(color),
-                               style: StrokeStyle(lineWidth: width * inkScale, lineCap: .round))
+                               style: StrokeStyle(lineWidth: width * inkScale * (cartoon ? 1.18 : 1), lineCap: .round))
             }
 
             func dot(_ v: Vertex, radius baseRadius: Double, color: Color) {
@@ -90,9 +93,14 @@ enum CubeRenderer {
             if let grid {
                 context.stroke(front ? grid.front : grid.back,
                                with: .color(appearance.glass.opacity(front ? (navigating ? 0.32 : 0.24) : 0.08)),
-                               lineWidth: front ? 0.72 : 0.55)
+                               lineWidth: front ? (cartoon ? 0.94 : 0.72) : 0.55)
                 let rim = linePath(camera.board.seams)
-                if front {
+                if front && cartoon {
+                    context.stroke(rim, with: .color(appearance.inkContrast.opacity(0.76)),
+                                   style: StrokeStyle(lineWidth: 4.4, lineCap: .round))
+                    context.stroke(rim, with: .color(appearance.rimReflection.opacity(0.86)),
+                                   style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
+                } else if front {
                     // The lower lip gives the rim thickness, while the narrow highlight reads as a reflection.
                     context.stroke(rim.offsetBy(dx: 0, dy: 1), with: .color(appearance.background.opacity(0.75)),
                                    style: StrokeStyle(lineWidth: 3.1, lineCap: .round))
@@ -162,7 +170,7 @@ enum CubeRenderer {
                     dot(route[i], radius: 1.8, color: appearance.inkContrast.opacity(front ? 0.9 : 0.35))
                 }
                 dot(tip, radius: 9, color: activeColor.opacity(front ? 0.35 : 0.10))
-                dot(tip, radius: 4.5, color: (theme == .light ? activeColor : appearance.neutralInk).opacity(front ? 1 : 0.48))
+                dot(tip, radius: 4.5, color: (theme.colorScheme == .light ? activeColor : appearance.neutralInk).opacity(front ? 1 : 0.48))
             }
         }
         if let contact, !match.route.isEmpty, !match.pending {
@@ -187,6 +195,13 @@ enum CubeRenderer {
                 silhouette = stride(from: 0, to: width, by: max(1, width / 12)).flatMap { u in
                     [0, height / 4, height / 2, height * 3 / 4].map { Vertex(x: u, y: $0, z: 0) }
                 }
+            } else if camera.board.shape == .doubleLobe {
+                let rings = DoubleLobeBoard.rings(camera.board.side)
+                let around = DoubleLobeBoard.circumference(camera.board.side)
+                silhouette = [Vertex(x: 0, y: 0, z: 0), Vertex(x: 0, y: rings, z: 0)] +
+                    stride(from: 1, to: rings, by: max(1, rings / 12)).flatMap { v in
+                        stride(from: 0, to: around, by: max(1, around / 6)).map { Vertex(x: $0, y: v, z: 0) }
+                    }
             } else {
                 silhouette = camera.board.faces.flatMap { $0 }
             }

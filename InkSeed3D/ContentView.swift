@@ -11,6 +11,9 @@ struct ContentView: View {
 
     @State private var match = Match()
     @State private var mode: MatchMode = .twoPlayers
+    @State private var opponentDifficulty: AIDifficulty = .medium
+    @State private var firstDifficulty: AIDifficulty = .medium
+    @State private var secondDifficulty: AIDifficulty = .medium
     @State private var round = UUID()
     @State private var computerPaused = false
     @State private var computerPreview: ComputerPreview?
@@ -26,6 +29,7 @@ struct ContentView: View {
     @State private var navigating = false
     @State private var suggestedRoute: [Vertex]?
     @State private var showsHelp = false
+    @State private var confirmsNewGame = false
     @AppStorage("inkseedTheme") private var theme: InkSeedTheme = .dark
     #if DEBUG
     @State private var performance = CubePerformanceLog()
@@ -41,18 +45,13 @@ struct ContentView: View {
     private let seamPulseDuration = 0.24
 
     private var appearance: InkSeedAppearance { theme.appearance }
-    private let palette: [(name: String, color: Color)] = [
-        ("Sea Glass", Color(red: 0.52, green: 0.81, blue: 0.70)),
-        ("Honey", Color(red: 0.98, green: 0.73, blue: 0.40)),
-        ("Rose", Color(red: 0.90, green: 0.53, blue: 0.56)),
-        ("Lavender", Color(red: 0.74, green: 0.63, blue: 0.87)),
-        ("Slate Blue", Color(red: 0.50, green: 0.66, blue: 0.86))
-    ]
+    private let palette = InkSeedStyle.paintPalette
 
     var body: some View {
         VStack(spacing: 5) {
             header
                 .padding(.horizontal, 4)
+            if match.isSettingUp { setupControls }
             boardView.frame(maxWidth: .infinity, maxHeight: .infinity)
             actionPanel
         }
@@ -91,10 +90,16 @@ struct ContentView: View {
         return ComputerTurn(round: round, moveCount: match.moves.count)
     }
 
+    private var activeDifficulty: AIDifficulty {
+        if mode == .playerVsAI { return opponentDifficulty }
+        return match.player == 0 ? firstDifficulty : secondDifficulty
+    }
+
     private func playComputerTurn(_ turn: ComputerTurn) async {
         do {
             try await Task.sleep(for: .milliseconds(230))
-            guard computerTurn == turn, let move = ComputerPlayer.chooseMove(in: match) else { return }
+            guard computerTurn == turn,
+                  let move = ComputerPlayer.chooseMove(in: match, difficulty: activeDifficulty) else { return }
             if !reduceMotion {
                 computerPreview = ComputerPreview(move: move, visibleCount: 1)
                 let batch = max(1, (move.route.count - 1 + 23) / 24)
@@ -118,9 +123,9 @@ struct ContentView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text("InkSeed").font(.system(.title3, design: .serif).weight(.semibold))
+                Text("InkSeed").font(.system(.title3, design: theme == .cartoon ? .rounded : .serif).weight(.semibold))
                 Text("3D").font(.system(.caption, design: .monospaced).weight(.semibold))
                     .foregroundStyle(appearance.playerColors[0])
             }
@@ -129,41 +134,6 @@ struct ContentView: View {
             .onTapGesture(count: 2, perform: fitCube)
             .accessibilityAction(named: Text("Fit board to screen"), fitCube)
             Spacer(minLength: 4)
-            if match.isSettingUp && match.nodes.isEmpty {
-                Menu {
-                    Picker("Board shape", selection: Binding(
-                        get: { match.board.shape },
-                        set: { selectBoard(shape: $0, side: match.board.side) }
-                    )) {
-                        ForEach(BoardShape.allCases, id: \.self) { shape in
-                            Label(shape.title, systemImage: shape.symbol).tag(shape)
-                        }
-                    }
-                    Picker("Grid size", selection: Binding(
-                        get: { match.board.side },
-                        set: { selectBoard(shape: match.board.shape, side: $0) }
-                    )) {
-                        ForEach(3...20, id: \.self) { size in
-                            Text(gridTitle(for: size)).tag(size)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 5) {
-                        dimensionLabel
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                    }
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 44)
-                    .background(appearance.surface, in: Capsule())
-                }
-                .foregroundStyle(.primary)
-                .accessibilityLabel("Board shape and grid size")
-                .accessibilityValue("\(match.board.shape.title), \(gridTitle(for: match.board.side))")
-            } else {
-                dimensionLabel.foregroundStyle(.secondary)
-                    .accessibilityLabel("Board")
-                    .accessibilityValue("\(match.board.shape.title), \(gridTitle(for: match.board.side))")
-            }
             Button { showsCube.toggle() } label: {
                 InkSeedStyle.ToolIcon(symbol: showsCube ? "square.grid.3x3" : "square.dashed",
                                      selected: showsCube, theme: theme)
@@ -171,10 +141,27 @@ struct ContentView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Board grid")
             .accessibilityValue(showsCube ? "Shown" : "Hidden")
-            if !match.nodes.isEmpty {
-                Button(action: reset) { InkSeedStyle.ToolIcon(symbol: "arrow.counterclockwise", theme: theme) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Reset match")
+            Button {
+                if match.nodes.isEmpty || (match.winner != nil && painting?.colorByRegion.isEmpty != false) {
+                    reset()
+                } else {
+                    confirmsNewGame = true
+                }
+            } label: {
+                Text("New Game")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.76)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 44)
+                    .background(appearance.surface, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .confirmationDialog("Start a new game?", isPresented: $confirmsNewGame, titleVisibility: .visible) {
+                Button("Start New Game", role: .destructive, action: reset)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The current board and any painting will be cleared.")
             }
             Menu {
                 Picker("Theme", selection: $theme) {
@@ -182,12 +169,17 @@ struct ContentView: View {
                         Text(option.title).tag(option)
                     }
                 }
-                Button("Controls", systemImage: "questionmark.circle") { showsHelp = true }
             } label: {
-                InkSeedStyle.ToolIcon(symbol: "ellipsis", theme: theme)
+                InkSeedStyle.ToolIcon(symbol: "circle.lefthalf.filled", theme: theme)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Theme and controls")
+            .accessibilityLabel("Theme")
+            .accessibilityValue(theme.title)
+            Button { showsHelp = true } label: {
+                InkSeedStyle.ToolIcon(symbol: "questionmark", theme: theme)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Controls and current objective")
             .popover(isPresented: $showsHelp) {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(status).font(.headline)
@@ -204,25 +196,97 @@ struct ContentView: View {
         }
     }
 
-    private var dimensionLabel: some View {
-        Label(gridTitle(for: match.board.side), systemImage: match.board.shape.symbol)
-            .font(.system(.footnote, design: .monospaced).weight(.medium))
-            .fixedSize()
+    private var setupControls: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 4) {
+                setupMenu("Shape", value: match.board.shape.title) {
+                    Picker("Board shape", selection: Binding(
+                        get: { match.board.shape },
+                        set: { selectBoard(shape: $0, side: match.board.side) }
+                    )) {
+                        ForEach(BoardShape.allCases, id: \.self) { shape in
+                            Label(shape.title, systemImage: shape.symbol).tag(shape)
+                        }
+                    }
+                }
+                .disabled(!match.nodes.isEmpty)
+                setupMenu("Grid", value: match.board.shape.gridLabel(side: match.board.side)) {
+                    Section(match.board.shape.gridDetail) {
+                        Picker("Grid size", selection: Binding(
+                            get: { match.board.side },
+                            set: { selectBoard(shape: match.board.shape, side: $0) }
+                        )) {
+                            ForEach(match.board.shape.gridSizes, id: \.self) { size in
+                                Text(match.board.shape.gridLabel(side: size)).tag(size)
+                            }
+                        }
+                    }
+                }
+                .disabled(!match.nodes.isEmpty)
+                setupMenu("Mode", value: mode.title) {
+                    Picker("Game mode", selection: $mode) {
+                        ForEach(MatchMode.allCases, id: \.self) { option in
+                            Text(option.title).tag(option)
+                        }
+                    }
+                }
+                .disabled(match.nodes.count > MatchMode.twoPlayers.maximumSeeds)
+            }
+            if mode == .playerVsAI {
+                difficultyMenu("AI difficulty", selection: $opponentDifficulty)
+            } else if mode == .aiVsAI {
+                HStack(spacing: 4) {
+                    difficultyMenu("AI 1 difficulty", selection: $firstDifficulty)
+                    difficultyMenu("AI 2 difficulty", selection: $secondDifficulty)
+                }
+            }
+        }
+        .frame(maxWidth: 760)
     }
 
-    private func gridTitle(for size: Int) -> String {
-        switch match.board.shape {
-        case .cuboid: "\(size * 2) × \(size) × \(size)"
-        case .torus: "\(TorusBoard.longitudes(size)) × \(TorusBoard.meridians(size))"
-        default: "\(size) × \(size)"
+    private func setupMenu<Options: View>(
+        _ title: String, value: String, @ViewBuilder options: () -> Options
+    ) -> some View {
+        Menu {
+            options().pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.caption2).foregroundStyle(.secondary)
+                    Text(value).font(.footnote.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.72)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(appearance.surface, in: RoundedRectangle(cornerRadius: 9))
+        }
+        .foregroundStyle(.primary)
+        .accessibilityLabel(title)
+        .accessibilityValue(value)
+    }
+
+    private func difficultyMenu(_ title: String, selection: Binding<AIDifficulty>) -> some View {
+        setupMenu(title, value: selection.wrappedValue.title) {
+            Picker(title, selection: selection) {
+                ForEach(AIDifficulty.allCases, id: \.self) { difficulty in
+                    Text(difficulty.title).tag(difficulty)
+                }
+            }
         }
     }
 
+
     private func selectBoard(shape: BoardShape, side: Int) {
-        guard match.isSettingUp, match.nodes.isEmpty,
-              shape != match.board.shape || side != match.board.side else { return }
+        guard match.isSettingUp, match.nodes.isEmpty else { return }
+        let nextSize = shape.nearestGridSize(to: side)
+        guard shape != match.board.shape || nextSize != match.board.side else { return }
         fitCube()
-        match = Match(side: side, shape: shape)
+        match = Match(side: nextSize, shape: shape)
         if shape == .torus {
             yaw = 0.63
             pitch = 0.98
@@ -388,28 +452,20 @@ struct ContentView: View {
     }
 
     private var actionPanel: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 6) {
-                phaseLabel.fixedSize()
-                Spacer(minLength: 4)
-                paletteButtons.fixedSize()
-                HStack(spacing: 4) { actionButtons }.fixedSize()
-            }
-            VStack(spacing: 2) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        phaseLabel.fixedSize()
-                        Spacer(minLength: 4)
-                        HStack(spacing: 4) { actionButtons }.fixedSize()
-                    }
-                    VStack(alignment: .leading, spacing: 2) {
-                        phaseLabel
-                        HStack(spacing: 4) { actionButtons }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(spacing: 2) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    phaseLabel.fixedSize()
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) { actionButtons }.fixedSize()
                 }
-                paletteButtons
+                VStack(alignment: .leading, spacing: 2) {
+                    phaseLabel
+                    HStack(spacing: 4) { actionButtons }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            paletteButtons
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
@@ -434,41 +490,34 @@ struct ContentView: View {
 
     @ViewBuilder private var paletteButtons: some View {
         if let painting, painting.canPaint {
-            HStack(spacing: 0) {
-                ForEach(palette.indices, id: \.self) { index in
-                    Button { paintColor = index } label: {
-                        Circle().fill(palette[index].color)
-                            .frame(width: 22, height: 22)
-                            .overlay(Circle().strokeBorder(appearance.neutralInk, lineWidth: paintColor == index ? 2 : 0))
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(palette.indices, id: \.self) { index in
+                        Button { paintColor = index } label: {
+                            Circle().fill(palette[index].color)
+                                .frame(width: 25, height: 25)
+                                .overlay(Circle().strokeBorder(appearance.neutralInk, lineWidth: paintColor == index ? 2 : 0))
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(palette[index].name)
+                        .accessibilityAddTraits(paintColor == index ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(palette[index].name)
-                    .accessibilityAddTraits(paintColor == index ? .isSelected : [])
                 }
             }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .frame(height: 46)
         }
     }
 
     @ViewBuilder private var actionButtons: some View {
         if match.isSettingUp {
-            Menu {
-                Picker("Game mode", selection: $mode) {
-                    ForEach(MatchMode.allCases, id: \.self) { option in
-                        Text(option.title).tag(option)
-                    }
-                }
-            } label: {
-                Label(mode.title, systemImage: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 44)
+            if mode != .twoPlayers {
+                Button("Auto Seed", systemImage: "sparkles") { match.addRandomSeeds(in: mode) }
+                    .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
+                    .disabled(match.nodes.count >= mode.maximumSeeds)
             }
-            .foregroundStyle(.primary)
-            .accessibilityLabel("Game mode")
-            .accessibilityValue(mode.title)
-            .disabled(match.nodes.count > MatchMode.twoPlayers.maximumSeeds)
             Button("Undo", systemImage: "arrow.uturn.backward") { match.undoSeed() }
                 .labelStyle(.iconOnly)
                 .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
@@ -511,6 +560,12 @@ struct ContentView: View {
             .accessibilityLabel("Paint the Match")
             .buttonStyle(InkSeedStyle.ActionButton(theme: theme, accent: accent))
         } else if let painting, painting.canPaint {
+            Button("Auto Paint", systemImage: "wand.and.stars") {
+                fillAnimation = nil
+                self.painting?.autoPaint(paletteCount: palette.count)
+            }
+            .buttonStyle(InkSeedStyle.ActionButton(theme: theme))
+            .disabled(!painting.canAutoPaint)
             Button("Undo", systemImage: "arrow.uturn.backward") {
                 fillAnimation = nil
                 self.painting?.undoFill()
@@ -527,6 +582,7 @@ struct ContentView: View {
                 .disabled(painting.colorByRegion.isEmpty)
         }
     }
+
 
     private var undoMoveButton: some View {
         Button("Undo", systemImage: "arrow.uturn.backward") {
@@ -577,7 +633,7 @@ struct ContentView: View {
         if match.isSettingUp { return "Place starting nodes" }
         if isComputerTurn {
             if computerPaused { return "AI vs AI · Paused" }
-            return "\(mode.name(for: match.player)) · Playing"
+            return "\(mode.name(for: match.player)) · \(activeDifficulty.title)"
         }
         let name = mode.name(for: match.player)
         return match.pending ? "\(name) · Place New Seed" : "\(name) · Draw Path"
@@ -586,7 +642,7 @@ struct ContentView: View {
     private var hint: String {
         let shape = match.board.shape.objectName
         if let painting {
-            if painting.canPaint { return "Pick a color and tap a region. Drag outside the \(shape) to turn it." }
+            if painting.canPaint { return "Tap to paint a region, or use Auto Paint to fill the remaining regions." }
             return match.board.shape == .torus
                 ? "A loop around the hole can leave the surface connected. Only separated regions can be painted."
                 : "This match didn’t enclose any regions to paint."
@@ -597,9 +653,9 @@ struct ContentView: View {
         if match.isSettingUp {
             let setup = "Tap corners to place \(Match.minimumSeeds)–\(mode.maximumSeeds) nodes. \(mode.name(for: 0)) draws first."
             if match.nodes.count > MatchMode.twoPlayers.maximumSeeds {
-                return setup + " Undo down to six nodes to change modes."
+                return setup + " Undo down to \(MatchMode.twoPlayers.maximumSeeds) nodes to change modes."
             }
-            return setup
+            return mode == .twoPlayers ? setup : setup + " Use Auto Seed to fill free corners at random."
         }
         if isComputerTurn {
             return computerPaused ? "Resume to watch the next move." : "Turn the \(shape) to follow the computer’s move."
